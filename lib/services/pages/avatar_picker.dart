@@ -1,5 +1,7 @@
 import 'package:app_web_ui/services/config.dart';
 import 'package:app_web_ui/services/tmdb_client.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:app_web_ui/stores/auth_store.dart';
 import 'package:flutter/material.dart';
@@ -73,22 +75,10 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
       minChildSize: 0.5,
       maxChildSize: 0.95,
       builder: (context, scrollController) {
-        return Container(
-          decoration: const BoxDecoration(
-            color: Color(0xFF1F1E26),
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
+        return GlassSheet(
           child: Column(
             children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
+              const SheetHandle(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 18, 22, 6),
                 child: Row(
@@ -102,9 +92,9 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
                             'Choose your avatar',
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 19,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.5,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.6,
                             ),
                           ),
                           SizedBox(height: 2),
@@ -149,9 +139,7 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
 
   Widget _buildBody(ScrollController controller, String? selected) {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: Color(0xFFEF0003)),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
       return Center(
@@ -190,10 +178,11 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
                   border: Border.all(
                     color:
                         isSelected
-                            ? const Color(0xFFF7BB0D)
-                            : Colors.transparent,
-                    width: 2.5,
+                            ? AppColors.accentBright
+                            : Colors.white.withValues(alpha: 0.12),
+                    width: isSelected ? 2.5 : 1,
                   ),
+                  boxShadow: isSelected ? redHalo(strength: 0.9) : const [],
                 ),
                 child: ClipOval(
                   child: SizedBox(
@@ -203,12 +192,8 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
                       'https://image.tmdb.org/t/p/w185${c.path}',
                       fit: BoxFit.cover,
                       errorBuilder:
-                          (_, __, ___) => Container(
-                            color: const Color(0xFF35343E),
-                            child: const Icon(
-                              Icons.person_rounded,
-                              color: Colors.white24,
-                            ),
+                          (_, __, ___) => const PosterPlaceholder(
+                            icon: Icons.person_rounded,
                           ),
                     ),
                   ),

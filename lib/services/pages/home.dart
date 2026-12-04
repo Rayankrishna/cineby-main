@@ -5,6 +5,8 @@ import 'package:app_web_ui/services/pages/movie_detail_page.dart';
 import 'package:app_web_ui/services/pages/tv_detail_page.dart';
 import 'package:app_web_ui/services/responsive.dart';
 import 'package:app_web_ui/stores/history_store.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:app_web_ui/shared/helper.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 
@@ -57,48 +59,62 @@ class _MyHomePageState extends State<MyHomePage> {
     super.dispose();
   }
 
+  // Fixed height of the glass header (logo row + search row), below the
+  // status bar. Content is padded by this so it starts below the header and
+  // then scrolls up underneath the blur.
+  static const double _logoRowHeight = 36;
+  static const double _searchHeight = 46;
+  static const double _headerHeight = 12 + _logoRowHeight + 10 + _searchHeight + 12;
+
   @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top + _headerHeight;
     return Scaffold(
-      body: SafeArea(
-        child: CenteredMaxWidth(
-          child: Column(
-            children: [
-              _buildHeader(),
-              _buildSearchBar(),
-              Expanded(
-                child: Observer(
-                  builder: (_) {
-                    if (_searchStore.isLoading &&
-                        _searchStore.searchResults.isEmpty &&
-                        _searchStore.trendingResults.isEmpty) {
-                      return const Center(
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          color: Color(0xFFEF0003),
-                        ),
-                      );
-                    }
+      body: AmbientBackground(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Observer(
+                builder: (_) {
+                  if (_searchStore.isLoading &&
+                      _searchStore.searchResults.isEmpty &&
+                      _searchStore.trendingResults.isEmpty) {
+                    return const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    );
+                  }
 
-                    if (_searchStore.errorMessage != null) {
-                      return Center(
+                  if (_searchStore.errorMessage != null) {
+                    return Center(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(24, topInset, 24, 0),
                         child: Text(
                           _searchStore.errorMessage!,
+                          textAlign: TextAlign.center,
                           style: const TextStyle(color: Colors.white70),
                         ),
-                      );
-                    }
+                      ),
+                    );
+                  }
 
-                    final isSearching = _searchStore.searchQuery.isNotEmpty;
-                    if (isSearching) {
-                      return _buildSearchResults(_searchStore.searchResults);
-                    }
-                    return _buildFeed();
-                  },
-                ),
+                  final isSearching = _searchStore.searchQuery.isNotEmpty;
+                  if (isSearching) {
+                    return _buildSearchResults(
+                      _searchStore.searchResults,
+                      topInset,
+                    );
+                  }
+                  return _buildFeed(topInset);
+                },
               ),
-            ],
-          ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: _buildGlassHeader(),
+            ),
+          ],
         ),
       ),
     );
@@ -111,9 +127,63 @@ class _MyHomePageState extends State<MyHomePage> {
     setState(() {});
   }
 
+  // Frosted bar pinned to the top. Only the blur layer is clipped — the
+  // search field's red focus halo is allowed to spill over the content below.
+  Widget _buildGlassHeader() {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: ClipRect(
+            child: BackdropFilter(
+              filter: glassFilter(24),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      AppColors.bg.withValues(alpha: 0.82),
+                      AppColors.bg.withValues(alpha: 0.55),
+                    ],
+                  ),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.07),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          bottom: false,
+          // Keep the header a fixed height even with large system text, so
+          // the content inset above stays correct.
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.15,
+            child: SizedBox(
+              height: _headerHeight,
+              child: CenteredMaxWidth(
+                child: Column(
+                  children: [
+                    const SizedBox(height: 12),
+                    SizedBox(height: _logoRowHeight, child: _buildHeader()),
+                    const SizedBox(height: 10),
+                    _buildSearchBar(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       // Tapping the logo goes "home": clears any search. Aligned so only the
       // logo itself is tappable, not the whole row.
       child: Align(
@@ -126,22 +196,28 @@ class _MyHomePageState extends State<MyHomePage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Image.asset(
-                    'assets/favicon.jpg',
-                    width: 32,
-                    height: 32,
-                    fit: BoxFit.cover,
+                Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: redHalo(strength: 0.7),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/favicon.jpg',
+                      width: 32,
+                      height: 32,
+                      fit: BoxFit.cover,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 11),
                 const Text(
                   "Reelix",
                   style: TextStyle(
-                    fontSize: 22,
+                    fontSize: 23,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.6,
+                    letterSpacing: -0.8,
                     color: Colors.white,
                   ),
                 ),
@@ -159,117 +235,114 @@ class _MyHomePageState extends State<MyHomePage> {
     final active = hasText || focused;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         children: [
           Expanded(
-            child: AnimatedContainer(
+            child: AnimatedScale(
+              scale: focused ? 1.0 : 0.995,
               duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              height: 46,
-              decoration: BoxDecoration(
-                color:
-                    active
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : Colors.white.withValues(alpha: 0.03),
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                  color:
-                      focused
-                          ? const Color(0xFFF7BB0D).withValues(alpha: 0.55)
-                          : active
-                          ? Colors.white.withValues(alpha: 0.16)
-                          : Colors.white.withValues(alpha: 0.06),
-                  width: focused ? 1.2 : 1,
-                ),
-              ),
-              child: Row(
-                children: [
-                  const SizedBox(width: 14),
-                  Icon(
-                    Icons.search_rounded,
-                    size: 18,
-                    color: active ? Colors.white70 : Colors.white38,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      focusNode: _searchFocus,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: -0.1,
-                      ),
-                      cursorColor: const Color(0xFFF7BB0D),
-                      cursorWidth: 1.5,
-                      cursorHeight: 16,
-                      decoration: const InputDecoration(
-                        hintText: 'Search titles, people, genres',
-                        hintStyle: TextStyle(
-                          color: Colors.white30,
-                          fontWeight: FontWeight.w400,
+              child: Glass(
+                height: _searchHeight,
+                blur: 0,
+                shadow: false,
+                borderRadius: BorderRadius.circular(16),
+                fillOpacity: active ? 1.2 : 0.8,
+                halo: focused,
+                haloStrength: 0.7,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    Icon(
+                      Icons.search_rounded,
+                      size: 19,
+                      color:
+                          focused
+                              ? AppColors.accentBright
+                              : active
+                              ? Colors.white70
+                              : Colors.white38,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _searchController,
+                        focusNode: _searchFocus,
+                        style: const TextStyle(
+                          color: Colors.white,
                           fontSize: 14.5,
+                          fontWeight: FontWeight.w500,
                           letterSpacing: -0.1,
                         ),
-                        isCollapsed: true,
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onChanged: (value) {
-                        _searchStore.setSearchQuery(value);
-                        setState(() {});
-                      },
-                    ),
-                  ),
-                  if (hasText) ...[
-                    GestureDetector(
-                      onTap: _clearSearch,
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        margin: const EdgeInsets.only(right: 12),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.close_rounded,
-                          color: Colors.white70,
-                          size: 14,
-                        ),
-                      ),
-                    ),
-                  ] else ...[
-                    Padding(
-                      padding: const EdgeInsets.only(right: 14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.08),
+                        cursorColor: AppColors.accent,
+                        cursorWidth: 1.5,
+                        cursorHeight: 16,
+                        decoration: const InputDecoration(
+                          hintText: 'Search titles, people, genres',
+                          hintStyle: TextStyle(
+                            color: Colors.white30,
+                            fontWeight: FontWeight.w400,
+                            fontSize: 14.5,
+                            letterSpacing: -0.1,
                           ),
+                          isCollapsed: true,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(vertical: 12),
                         ),
-                        child: const Text(
-                          'K',
-                          style: TextStyle(
-                            color: Colors.white54,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0,
+                        onChanged: (value) {
+                          _searchStore.setSearchQuery(value);
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                    if (hasText) ...[
+                      GestureDetector(
+                        onTap: _clearSearch,
+                        behavior: HitTestBehavior.opaque,
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          margin: const EdgeInsets.only(right: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white70,
+                            size: 14,
                           ),
                         ),
                       ),
-                    ),
+                    ] else ...[
+                      Padding(
+                        padding: const EdgeInsets.only(right: 14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.1),
+                            ),
+                          ),
+                          child: const Text(
+                            'K',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -285,17 +358,17 @@ class _MyHomePageState extends State<MyHomePage> {
   Widget _categoriesButton() {
     return SqueezeButton(
       onTap: _showCategoriesSheet,
-      child: Container(
-        height: 46,
+      child: Glass(
+        height: _searchHeight,
+        blur: 0,
+        shadow: false,
+        borderRadius: BorderRadius.circular(16),
         padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-        ),
         child: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Icon(Icons.grid_view_rounded, size: 16, color: Colors.white70),
+            SizedBox(width: 7),
             Text(
               'Categories',
               style: TextStyle(
@@ -304,12 +377,6 @@ class _MyHomePageState extends State<MyHomePage> {
                 fontWeight: FontWeight.w600,
                 letterSpacing: -0.1,
               ),
-            ),
-            SizedBox(width: 2),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 18,
-              color: Colors.white54,
             ),
           ],
         ),
@@ -343,28 +410,18 @@ class _MyHomePageState extends State<MyHomePage> {
     BuildContext sheetCtx, {
     required String label,
     required VoidCallback onTap,
+    bool featured = false,
   }) {
-    return SqueezeButton(
+    return GlassChip(
+      label: label,
+      icon: featured ? Icons.auto_awesome_rounded : null,
+      iconColor: AppColors.accentBright,
+      fontSize: 13.5,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       onTap: () {
         Navigator.of(sheetCtx).pop();
         onTap();
       },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(100),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
     );
   }
 
@@ -373,81 +430,100 @@ class _MyHomePageState extends State<MyHomePage> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1F1E26),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      backgroundColor: Colors.transparent,
       builder:
-          (ctx) => SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.7,
-              ),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          (ctx) => GlassSheet(
+            child: SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.7,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
-                      children: [
-                        Icon(
-                          Icons.category_rounded,
-                          color: Color(0xFFF7BB0D),
-                          size: 22,
-                        ),
-                        SizedBox(width: 10),
-                        Text(
-                          'Categories',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        // Anime first — it's a TV discover (genre 16 +
-                        // JP/CN origin) rather than a plain movie genre.
-                        _categoryChip(
-                          ctx,
-                          label: 'Anime',
-                          onTap:
-                              () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder:
-                                      (_) => const GenreResultsPage(
-                                        genreId: 16,
-                                        genreName: 'Anime',
-                                        mediaType: 'tv',
-                                        extraQuery:
-                                            '&with_origin_country=JP|CN',
-                                      ),
-                                ),
-                              ),
-                        ),
-                        for (final g in _movieGenres)
-                          _categoryChip(
-                            ctx,
-                            label: g.$2,
-                            onTap:
-                                () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder:
-                                        (_) => GenreResultsPage(
-                                          genreId: g.$1,
-                                          genreName: g.$2,
-                                          mediaType: 'movie',
-                                        ),
+                    const SheetHandle(),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    gradient: AppColors.accentGradient,
+                                    shape: BoxShape.circle,
+                                    boxShadow: redHalo(strength: 0.8),
+                                  ),
+                                  child: const Icon(
+                                    Icons.grid_view_rounded,
+                                    color: Colors.white,
+                                    size: 17,
                                   ),
                                 ),
-                          ),
-                      ],
+                                const SizedBox(width: 12),
+                                const Text(
+                                  'Categories',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.6,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 18),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 10,
+                              children: [
+                                // Anime first — it's a TV discover (genre 16 +
+                                // JP/CN origin) rather than a plain movie genre.
+                                _categoryChip(
+                                  ctx,
+                                  label: 'Anime',
+                                  featured: true,
+                                  onTap:
+                                      () => Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder:
+                                              (_) => const GenreResultsPage(
+                                                genreId: 16,
+                                                genreName: 'Anime',
+                                                mediaType: 'tv',
+                                                extraQuery:
+                                                    '&with_origin_country=JP|CN',
+                                              ),
+                                        ),
+                                      ),
+                                ),
+                                for (final g in _movieGenres)
+                                  _categoryChip(
+                                    ctx,
+                                    label: g.$2,
+                                    onTap:
+                                        () => Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder:
+                                                (_) => GenreResultsPage(
+                                                  genreId: g.$1,
+                                                  genreName: g.$2,
+                                                  mediaType: 'movie',
+                                                ),
+                                          ),
+                                        ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -473,74 +549,80 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  Widget _buildSearchResults(List<SearchResult> results) {
+  Widget _buildSearchResults(List<SearchResult> results, double topInset) {
     if (results.isEmpty) {
-      return const Center(
-        child: Text(
-          'No results found',
-          style: TextStyle(color: Colors.white54, fontSize: 15),
+      return Padding(
+        padding: EdgeInsets.only(top: topInset),
+        child: const Center(
+          child: Text(
+            'No results found',
+            style: TextStyle(color: Colors.white54, fontSize: 15),
+          ),
         ),
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Results',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.5,
-                  color: Colors.white,
-                ),
+    return CenteredMaxWidth(
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, topInset + 18, 20, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Results',
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.7,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${results.length} '
+                    '${results.length == 1 ? 'match' : 'matches'} '
+                    'for "${_searchStore.searchQuery}"',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white38,
+                      fontSize: 12.5,
+                      letterSpacing: -0.1,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                '${results.length} '
-                '${results.length == 1 ? 'match' : 'matches'} '
-                'for "${_searchStore.searchQuery}"',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white38,
-                  fontSize: 12.5,
-                  letterSpacing: -0.1,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: GridView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: posterGridColumns(
-                MediaQuery.of(context).size.width,
-              ),
-              childAspectRatio: 0.58,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 18,
             ),
-            itemCount: results.length,
-            itemBuilder: (context, index) {
-              final result = results[index];
-              return FadeInUp(
-                delay: Duration(milliseconds: 30 * (index % 12)),
-                child: _PosterCard(
-                  posterPath: result.posterPath,
-                  title: result.title ?? result.name ?? 'Unknown',
-                  onTap: () => _openDetail(result),
-                ),
-              );
-            },
           ),
-        ),
-      ],
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+            sliver: SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: posterGridColumns(
+                  MediaQuery.of(context).size.width,
+                ),
+                childAspectRatio: 0.58,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 18,
+              ),
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final result = results[index];
+                return FadeInUp(
+                  delay: Duration(milliseconds: 30 * (index % 12)),
+                  child: _PosterCard(
+                    posterPath: result.posterPath,
+                    title: result.title ?? result.name ?? 'Unknown',
+                    onTap: () => _openDetail(result),
+                  ),
+                );
+              }, childCount: results.length),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -549,13 +631,20 @@ class _MyHomePageState extends State<MyHomePage> {
     await _loadForYou();
   }
 
-  Widget _buildFeed() {
+  Widget _buildFeed(double topInset) {
+    return CenteredMaxWidth(
+      child: _buildFeedList(topInset),
+    );
+  }
+
+  Widget _buildFeedList(double topInset) {
     return RefreshIndicator(
-      color: const Color(0xFFEF0003),
-      backgroundColor: const Color(0xFF1F1E26),
+      color: AppColors.accent,
+      backgroundColor: AppColors.surfaceHigh,
+      edgeOffset: topInset,
       onRefresh: _refreshFeed,
       child: ListView(
-        padding: const EdgeInsets.only(top: 6, bottom: 120),
+        padding: EdgeInsets.only(top: topInset + 4, bottom: 120),
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           Observer(
@@ -570,6 +659,10 @@ class _MyHomePageState extends State<MyHomePage> {
                     _RailPoster(
                       posterPath: h.posterPath,
                       title: h.title ?? 'Unknown',
+                      progress:
+                          (h.durationSeconds ?? 0) > 0 && h.progressSeconds > 0
+                              ? h.progressSeconds / h.durationSeconds!
+                              : null,
                       onTap: () {
                         Navigator.push(
                           context,
@@ -761,9 +854,9 @@ class _RailSection extends StatelessWidget {
                   title,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.6,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -779,10 +872,11 @@ class _RailSection extends StatelessWidget {
             ),
           ),
           SizedBox(
-            height: 230,
+            height: 240,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              // Top room so the poster shadows aren't clipped.
+              padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
               itemCount: children.length,
               separatorBuilder: (_, __) => const SizedBox(width: 12),
               itemBuilder: (_, i) => children[i],
@@ -799,11 +893,15 @@ class _RailPoster extends StatelessWidget {
     required this.posterPath,
     required this.title,
     required this.onTap,
+    this.progress,
   });
 
   final String? posterPath;
   final String title;
   final VoidCallback onTap;
+
+  /// Watch progress 0..1 — draws a glowing bar along the poster's bottom.
+  final double? progress;
 
   @override
   Widget build(BuildContext context) {
@@ -814,35 +912,46 @@ class _RailPoster extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: SizedBox(
-                width: 118,
-                height: 176,
-                child:
-                    posterPath != null
-                        ? Image.network(
-                          'https://image.tmdb.org/t/p/w300$posterPath',
-                          fit: BoxFit.cover,
-                          errorBuilder:
-                              (_, __, ___) => Container(
-                                color: const Color(0xFF35343E),
-                                child: const Icon(
-                                  Icons.movie_rounded,
-                                  color: Colors.white24,
-                                ),
-                              ),
-                        )
-                        : Container(
-                          color: const Color(0xFF35343E),
-                          child: const Icon(
-                            Icons.movie_rounded,
-                            color: Colors.white24,
+            PosterFrame(
+              width: 118,
+              height: 176,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  posterPath != null
+                      ? Image.network(
+                        'https://image.tmdb.org/t/p/w300$posterPath',
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const PosterPlaceholder(),
+                      )
+                      : const PosterPlaceholder(),
+                  if (progress != null) ...[
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 44,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.transparent, Color(0xCC000000)],
                           ),
                         ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 8,
+                      right: 8,
+                      bottom: 8,
+                      child: GlowProgressBar(value: progress),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 7),
             SizedBox(
               height: 32,
               child: Text(
@@ -852,7 +961,7 @@ class _RailPoster extends StatelessWidget {
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 12,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w600,
                   letterSpacing: -0.1,
                   height: 1.25,
                 ),
@@ -887,56 +996,33 @@ class _PosterCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                color: const Color(0xFF35343E),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.4),
-                    blurRadius: 12,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child:
-                    posterPath != null
-                        ? Image.network(
-                          "https://image.tmdb.org/t/p/w300$posterPath",
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          loadingBuilder: (context, child, progress) {
-                            if (progress == null) return child;
-                            return const Center(
-                              child: SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white30,
-                                ),
+            child: PosterFrame(
+              width: double.infinity,
+              child:
+                  posterPath != null
+                      ? Image.network(
+                        "https://image.tmdb.org/t/p/w300$posterPath",
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                        height: double.infinity,
+                        loadingBuilder: (context, child, progress) {
+                          if (progress == null) return child;
+                          return const Center(
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white30,
                               ),
-                            );
-                          },
-                          errorBuilder:
-                              (context, error, stackTrace) => const Center(
-                                child: Icon(
-                                  Icons.movie_rounded,
-                                  color: Colors.white24,
-                                  size: 32,
-                                ),
-                              ),
-                        )
-                        : const Center(
-                          child: Icon(
-                            Icons.movie_rounded,
-                            color: Colors.white24,
-                            size: 32,
-                          ),
-                        ),
-              ),
+                            ),
+                          );
+                        },
+                        errorBuilder:
+                            (context, error, stackTrace) =>
+                                const PosterPlaceholder(),
+                      )
+                      : const PosterPlaceholder(),
             ),
           ),
           const SizedBox(height: 8),

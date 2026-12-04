@@ -1,6 +1,8 @@
 import 'package:app_web_ui/services/pages/downloads_page.dart';
 import 'package:app_web_ui/services/pages/home.dart';
 import 'package:app_web_ui/services/pages/profile_page.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -34,6 +36,14 @@ class _RootShellState extends State<RootShell> {
         text: 'Tap back again to exit',
         align: const Alignment(0, 0.8),
         duration: _exitWindow,
+        contentColor: const Color(0xE6141418),
+        borderRadius: const BorderRadius.all(Radius.circular(100)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        textStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
       );
       return;
     }
@@ -47,7 +57,7 @@ class _RootShellState extends State<RootShell> {
       canPop: false,
       onPopInvokedWithResult: _onBack,
       child: Scaffold(
-      backgroundColor: const Color(0xFF18181A),
+      backgroundColor: AppColors.bg,
       body: Stack(
         children: [
           IndexedStack(
@@ -98,23 +108,11 @@ class _FloatingNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Glass(
+      blur: 26,
       padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1F1E26).withValues(alpha: 0.92),
-        borderRadius: BorderRadius.circular(100),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.06),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.45),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
+      borderRadius: BorderRadius.circular(100),
+      backgroundColor: Colors.black.withValues(alpha: 0.35),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -161,47 +159,61 @@ class _NavPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-        padding: EdgeInsets.symmetric(
-          horizontal: selected ? 18 : 14,
-          vertical: 10,
-        ),
-        decoration: BoxDecoration(
-          color: selected ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(100),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 20,
-              color: selected ? Colors.black : Colors.white60,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.symmetric(
+            horizontal: selected ? 18 : 14,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            gradient: selected ? AppColors.accentGradient : null,
+            borderRadius: BorderRadius.circular(100),
+            boxShadow: selected ? redHalo(strength: 0.85) : const [],
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(100),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: selected ? 0.28 : 0),
+              width: 1,
             ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 240),
-              curve: Curves.easeOutCubic,
-              child: selected
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 8),
-                      child: Text(
-                        label,
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.2,
-                        ),
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: selected ? Colors.white : Colors.white60,
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                child:
+                    selected
+                        ? Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Text(
+                            label,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        )
+                        : const SizedBox.shrink(),
+              ),
+            ],
+          ),
         ),
       ),
     );

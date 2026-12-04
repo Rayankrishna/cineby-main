@@ -3,6 +3,8 @@ import 'package:app_web_ui/services/pages/avatar_picker.dart';
 import 'package:app_web_ui/services/pages/movie_detail_page.dart';
 import 'package:app_web_ui/services/pages/tv_detail_page.dart';
 import 'package:app_web_ui/services/responsive.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:app_web_ui/stores/auth_store.dart';
 import 'package:app_web_ui/stores/history_store.dart';
@@ -53,55 +55,59 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF18181A),
-      body: Observer(
-        builder: (_) {
-          // Anything the user has tapped Play on and not finished counts as
-          // "in progress". Previously this gated on progressSeconds > 30,
-          // which meant freshly-played movies (initial record at 0s) only
-          // appeared after the native player's first 30s+ tick — and not at
-          // all if extraction failed or the user backed out early.
-          final inProgress =
-              historyStore.items.where((h) => !h.completed).toList();
+      backgroundColor: AppColors.bg,
+      body: AmbientBackground(
+        primary: const Alignment(0, -1.05),
+        secondary: const Alignment(1.0, 0.8),
+        child: Observer(
+          builder: (_) {
+            // Anything the user has tapped Play on and not finished counts as
+            // "in progress". Previously this gated on progressSeconds > 30,
+            // which meant freshly-played movies (initial record at 0s) only
+            // appeared after the native player's first 30s+ tick — and not at
+            // all if extraction failed or the user backed out early.
+            final inProgress =
+                historyStore.items.where((h) => !h.completed).toList();
 
-          return RefreshIndicator(
-            color: const Color(0xFFEF0003),
-            backgroundColor: const Color(0xFF1F1E26),
-            onRefresh: _refresh,
-            child: CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                SliverToBoxAdapter(child: _buildHero()),
-                SliverToBoxAdapter(child: _buildStatLine(inProgress.length)),
-                SliverToBoxAdapter(
-                  child: _SectionHeader(
-                    title: 'My Watchlist',
-                    subtitle:
-                        watchlistStore.items.isEmpty
-                            ? 'Nothing saved yet'
-                            : '${watchlistStore.items.length} '
-                                '${watchlistStore.items.length == 1 ? 'title' : 'titles'} '
-                                'to watch',
+            return RefreshIndicator(
+              color: AppColors.accent,
+              backgroundColor: AppColors.surfaceHigh,
+              onRefresh: _refresh,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(child: _buildHero()),
+                  SliverToBoxAdapter(child: _buildStatLine(inProgress.length)),
+                  SliverToBoxAdapter(
+                    child: _SectionHeader(
+                      title: 'My Watchlist',
+                      subtitle:
+                          watchlistStore.items.isEmpty
+                              ? 'Nothing saved yet'
+                              : '${watchlistStore.items.length} '
+                                  '${watchlistStore.items.length == 1 ? 'title' : 'titles'} '
+                                  'to watch',
+                    ),
                   ),
-                ),
-                _watchlistSliver(),
-                SliverToBoxAdapter(
-                  child: _SectionHeader(
-                    title: 'History',
-                    subtitle:
-                        historyStore.items.isEmpty
-                            ? 'Nothing yet'
-                            : '${historyStore.items.length} '
-                                'recently watched',
+                  _watchlistSliver(),
+                  SliverToBoxAdapter(
+                    child: _SectionHeader(
+                      title: 'History',
+                      subtitle:
+                          historyStore.items.isEmpty
+                              ? 'Nothing yet'
+                              : '${historyStore.items.length} '
+                                  'recently watched',
+                    ),
                   ),
-                ),
-                _historySliver(),
-                SliverToBoxAdapter(child: _buildAccountSection()),
-                const SliverToBoxAdapter(child: SizedBox(height: 120)),
-              ],
-            ),
-          );
-        },
+                  _historySliver(),
+                  SliverToBoxAdapter(child: _buildAccountSection()),
+                  const SliverToBoxAdapter(child: SizedBox(height: 120)),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -113,20 +119,6 @@ class _ProfilePageState extends State<ProfilePage> {
         final avatarPath = authStore.avatarPath;
         return Stack(
           children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Container(
-                  height: 260,
-                  decoration: const BoxDecoration(
-                    gradient: RadialGradient(
-                      center: Alignment(0, -0.9),
-                      radius: 0.85,
-                      colors: [Color(0x33E50914), Color(0x00000000)],
-                    ),
-                  ),
-                ),
-              ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 56, 20, 8),
               child: CenteredMaxWidth(
@@ -143,40 +135,29 @@ class _ProfilePageState extends State<ProfilePage> {
                             initials: _initials(user?.name),
                             size: 96,
                           ),
-                          Positioned(
+                          const Positioned(
                             right: -2,
                             bottom: -2,
-                            child: Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1F1E26),
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: const Color(0xFF18181A),
-                                  width: 2,
-                                ),
-                              ),
-                              child: const Icon(
-                                Icons.edit_rounded,
-                                color: Colors.white,
-                                size: 14,
-                              ),
+                            child: GlassIconButton(
+                              icon: Icons.edit_rounded,
+                              size: 30,
+                              iconSize: 14,
+                              blur: 12,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 18),
                     Text(
                       user?.name ?? 'Guest',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.6,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.8,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -204,27 +185,27 @@ class _ProfilePageState extends State<ProfilePage> {
     final watchlistCount = watchlistStore.items.length;
     final completedCount = historyStore.items.where((h) => h.completed).length;
     return CenteredMaxWidth(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
-      child: DefaultTextStyle(
-        style: const TextStyle(
-          color: Colors.white70,
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-          letterSpacing: -0.1,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _StatInline(value: watchlistCount, label: 'saved'),
-            _Dot(),
-            _StatInline(value: inProgressCount, label: 'watching'),
-            _Dot(),
-            _StatInline(
-              value: completedCount,
-              label: 'finished',
-              valueColor: completedCount > 0 ? const Color(0xFFF7BB0D) : null,
-            ),
-          ],
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+      child: Center(
+        child: Glass(
+          blur: 0,
+          shadow: false,
+          borderRadius: BorderRadius.circular(100),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _StatInline(value: watchlistCount, label: 'saved'),
+              _Dot(),
+              _StatInline(value: inProgressCount, label: 'watching'),
+              _Dot(),
+              _StatInline(
+                value: completedCount,
+                label: 'finished',
+                valueColor: completedCount > 0 ? AppColors.accentBright : null,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -239,7 +220,7 @@ class _ProfilePageState extends State<ProfilePage> {
           const Padding(
             padding: EdgeInsets.fromLTRB(2, 0, 0, 10),
             child: Text(
-              'Account',
+              'ACCOUNT',
               style: TextStyle(
                 color: Colors.white38,
                 fontSize: 11.5,
@@ -248,16 +229,22 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
             ),
           ),
-          _AccountTile(
-            icon: Icons.logout_rounded,
-            label: 'Sign out',
-            destructive: true,
-            onTap: () async {
-              await authStore.logout();
-              if (mounted) {
-                Navigator.of(context).popUntil((r) => r.isFirst);
-              }
-            },
+          Glass(
+            blur: 0,
+            shadow: false,
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: _AccountTile(
+              icon: Icons.logout_rounded,
+              label: 'Sign out',
+              destructive: true,
+              onTap: () async {
+                await authStore.logout();
+                if (mounted) {
+                  Navigator.of(context).popUntil((r) => r.isFirst);
+                }
+              },
+            ),
           ),
         ],
       ),
@@ -296,30 +283,20 @@ class _ProfilePageState extends State<ProfilePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
+                        child: PosterFrame(
+                          width: double.infinity,
                           child:
                               item.posterPath != null
                                   ? Image.network(
                                     'https://image.tmdb.org/t/p/w300${item.posterPath}',
                                     fit: BoxFit.cover,
                                     width: double.infinity,
+                                    height: double.infinity,
                                     errorBuilder:
-                                        (_, __, ___) => Container(
-                                          color: const Color(0xFF35343E),
-                                          child: const Icon(
-                                            Icons.movie_rounded,
-                                            color: Colors.white24,
-                                          ),
-                                        ),
+                                        (_, __, ___) =>
+                                            const PosterPlaceholder(),
                                   )
-                                  : Container(
-                                    color: const Color(0xFF35343E),
-                                    child: const Icon(
-                                      Icons.movie_rounded,
-                                      color: Colors.white24,
-                                    ),
-                                  ),
+                                  : const PosterPlaceholder(),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -372,47 +349,44 @@ class _ProfilePageState extends State<ProfilePage> {
                 direction: DismissDirection.endToStart,
                 background: Container(
                   alignment: Alignment.centerRight,
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEF0003).withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(14),
+                    gradient: const LinearGradient(
+                      colors: [Color(0x00EF0003), AppColors.accent],
+                    ),
+                    borderRadius: BorderRadius.circular(18),
                   ),
-                  child: const Icon(Icons.delete_outline, color: Colors.white),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.white,
+                  ),
                 ),
                 onDismissed: (_) => historyStore.remove(item.id),
                 child: SqueezeButton(
                   onTap: () => _openDetail(item.tmdbId, item.mediaType),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Glass(
+                    blur: 0,
+                    shadow: false,
+                    fillOpacity: 0.8,
+                    borderRadius: BorderRadius.circular(18),
+                    padding: const EdgeInsets.all(8),
                     child: Row(
                       children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: SizedBox(
-                            width: 54,
-                            height: 80,
-                            child:
-                                item.posterPath != null
-                                    ? Image.network(
-                                      'https://image.tmdb.org/t/p/w185${item.posterPath}',
-                                      fit: BoxFit.cover,
-                                      errorBuilder:
-                                          (_, __, ___) => Container(
-                                            color: const Color(0xFF35343E),
-                                            child: const Icon(
-                                              Icons.movie_rounded,
-                                              color: Colors.white24,
-                                            ),
-                                          ),
-                                    )
-                                    : Container(
-                                      color: const Color(0xFF35343E),
-                                      child: const Icon(
-                                        Icons.movie_rounded,
-                                        color: Colors.white24,
-                                      ),
-                                    ),
-                          ),
+                        PosterFrame(
+                          width: 54,
+                          height: 80,
+                          radius: 11,
+                          shadow: false,
+                          child:
+                              item.posterPath != null
+                                  ? Image.network(
+                                    'https://image.tmdb.org/t/p/w185${item.posterPath}',
+                                    fit: BoxFit.cover,
+                                    errorBuilder:
+                                        (_, __, ___) =>
+                                            const PosterPlaceholder(),
+                                  )
+                                  : const PosterPlaceholder(),
                         ),
                         const SizedBox(width: 14),
                         Expanded(
@@ -441,8 +415,23 @@ class _ProfilePageState extends State<ProfilePage> {
                                   letterSpacing: 0.2,
                                 ),
                               ),
+                              if (!item.completed &&
+                                  (item.durationSeconds ?? 0) > 0) ...[
+                                const SizedBox(height: 10),
+                                GlowProgressBar(
+                                  value:
+                                      item.progressSeconds /
+                                      item.durationSeconds!,
+                                ),
+                              ],
                             ],
                           ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          color: Colors.white24,
+                          size: 20,
                         ),
                       ],
                     ),
@@ -518,24 +507,14 @@ class _AvatarCircle extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient:
-            avatarPath == null
-                ? const LinearGradient(
-                  colors: [Color(0xFFEF0003), Color(0xFFC60002)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                )
-                : null,
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFFEF0003).withValues(alpha: 0.28),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        gradient: avatarPath == null ? AppColors.accentGradient : null,
+        boxShadow: redHalo(strength: 1.1),
+      ),
+      foregroundDecoration: BoxDecoration(
+        shape: BoxShape.circle,
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.06),
-          width: 1,
+          color: Colors.white.withValues(alpha: 0.22),
+          width: 1.5,
         ),
       ),
       alignment: Alignment.center,
@@ -561,7 +540,7 @@ class _AvatarCircle extends StatelessWidget {
     width: size,
     height: size,
     alignment: Alignment.center,
-    color: const Color(0xFFEF0003),
+    decoration: const BoxDecoration(gradient: AppColors.accentGradient),
     child: Text(
       initials,
       style: TextStyle(
@@ -642,7 +621,7 @@ class _AccountTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = destructive ? const Color(0xFFEF0003) : Colors.white;
+    final color = destructive ? AppColors.accentBright : Colors.white;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
@@ -683,14 +662,13 @@ class _EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      child: Container(
+      child: Glass(
+        blur: 0,
+        shadow: false,
+        fillOpacity: 0.6,
         width: double.infinity,
+        borderRadius: BorderRadius.circular(18),
         padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 18),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.025),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-        ),
         child: Text(
           text,
           style: const TextStyle(

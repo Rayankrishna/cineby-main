@@ -1,3 +1,5 @@
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -19,25 +21,13 @@ void showPlayerHintToast() {
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Material(
                   color: Colors.transparent,
-                  child: Container(
+                  child: Glass(
+                    blur: 24,
+                    borderRadius: BorderRadius.circular(18),
+                    backgroundColor: AppColors.bg.withValues(alpha: 0.55),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1F1E26),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: const Color(0xFFF7BB0D).withValues(alpha: 0.35),
-                        width: 1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.4),
-                          blurRadius: 18,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
@@ -47,15 +37,14 @@ void showPlayerHintToast() {
                           width: 28,
                           height: 28,
                           decoration: BoxDecoration(
-                            color: const Color(
-                              0xFFF7BB0D,
-                            ).withValues(alpha: 0.15),
+                            gradient: AppColors.accentGradient,
                             shape: BoxShape.circle,
+                            boxShadow: redHalo(strength: 0.7),
                           ),
                           alignment: Alignment.center,
                           child: const Icon(
                             Icons.info_outline_rounded,
-                            color: Color(0xFFF7BB0D),
+                            color: Colors.white,
                             size: 16,
                           ),
                         ),

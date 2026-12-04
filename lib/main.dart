@@ -1,6 +1,6 @@
-import 'package:app_web_ui/services/page_transitions.dart';
 import 'package:app_web_ui/services/pages/login_page.dart';
 import 'package:app_web_ui/services/pages/root_shell.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
 import 'package:app_web_ui/stores/auth_store.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -8,7 +8,6 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,6 +16,19 @@ Future<void> main() async {
   // being letterboxed with black bars on the sides.
   if (!kIsWeb) {
     await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    // Draw behind transparent system bars so the glass header and floating
+    // nav can show content scrolling underneath them.
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.light,
+        systemNavigationBarContrastEnforced: false,
+      ),
+    );
   }
   await authStore.bootstrap();
   runApp(const MyApp());
@@ -27,43 +39,12 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const background = Color(0xFF18181A);
-    const surface = Color(0xFF35343E);
-    const accent = Color(0xFFEF0003);
-
-    final base = ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: Brightness.dark,
-        surface: surface,
-      ).copyWith(surface: surface),
-      scaffoldBackgroundColor: background,
-      pageTransitionsTheme: pageTransitions,
-      // Material 3 picks light snackbar surface by default which makes our
-      // dark-bg snackbars unreadable. Force white content text everywhere.
-      snackBarTheme: const SnackBarThemeData(
-        backgroundColor: Color(0xFF1F1E26),
-        contentTextStyle: TextStyle(
-          color: Colors.white,
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
-        actionTextColor: Color(0xFFEF0003),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-
-    final textTheme = GoogleFonts.manropeTextTheme(
-      base.textTheme,
-    ).apply(bodyColor: Colors.white, displayColor: Colors.white);
-
     final botToastBuilder = BotToastInit();
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Reelix',
-      theme: base.copyWith(textTheme: textTheme),
+      theme: buildAppTheme(),
+      color: AppColors.bg,
       scrollBehavior: const _AppScrollBehavior(),
       navigatorObservers: [BotToastNavigatorObserver()],
       builder: (context, child) => botToastBuilder(context, child),

@@ -4,6 +4,9 @@ import 'package:app_web_ui/services/pages/browse_results_page.dart';
 import 'package:app_web_ui/services/pages/webview.dart';
 import 'package:app_web_ui/services/responsive.dart';
 import 'package:app_web_ui/services/toast.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/detail_widgets.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:app_web_ui/stores/download_store.dart';
 import 'package:app_web_ui/stores/history_store.dart';
@@ -65,7 +68,8 @@ class _TvDetailPageState extends State<TvDetailPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-            'Extracting S$season · E$episode… continues in the background.'),
+          'Extracting S$season · E$episode… continues in the background.',
+        ),
       ),
     );
   }
@@ -83,7 +87,8 @@ class _TvDetailPageState extends State<TvDetailPage> {
       orElse: () => _store.selectedSeason!.episodes.first,
     );
     final runtime = runtimeMinutes ?? ep?.runtime;
-    final durationSeconds = (runtime != null && runtime > 0) ? runtime * 60 : null;
+    final durationSeconds =
+        (runtime != null && runtime > 0) ? runtime * 60 : null;
 
     // No source picking — MyWidget races every provider and uses whichever
     // returns first.
@@ -102,18 +107,19 @@ class _TvDetailPageState extends State<TvDetailPage> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => MyWidget(
-          tmdbId: widget.tvId,
-          mediaType: 'tv',
-          imdbId: tv?.imdbId,
-          seasonNumber: season,
-          episodeNumber: episode,
-          durationSeconds: durationSeconds,
-          initialProgressSeconds: progressSeconds,
-          title: tv?.name,
-          posterPath: tv?.posterPath,
-          backdropPath: tv?.backdropPath,
-        ),
+        builder:
+            (_) => MyWidget(
+              tmdbId: widget.tvId,
+              mediaType: 'tv',
+              imdbId: tv?.imdbId,
+              seasonNumber: season,
+              episodeNumber: episode,
+              durationSeconds: durationSeconds,
+              initialProgressSeconds: progressSeconds,
+              title: tv?.name,
+              posterPath: tv?.posterPath,
+              backdropPath: tv?.backdropPath,
+            ),
       ),
     ).then((_) {
       _loadLastWatched();
@@ -124,354 +130,208 @@ class _TvDetailPageState extends State<TvDetailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF18181A),
-      body: Observer(
-        builder: (_) {
-          if (_store.isLoading && _store.tvDetail == null) {
-            return const Center(
-              child: CircularProgressIndicator(color: Color(0xFFEF0003)),
-            );
-          }
+      backgroundColor: AppColors.bg,
+      body: AmbientBackground(
+        primary: const Alignment(-0.7, -0.25),
+        secondary: const Alignment(1.0, 0.9),
+        child: Observer(
+          builder: (_) {
+            if (_store.isLoading && _store.tvDetail == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
 
-          if (_store.errorMessage != null && _store.tvDetail == null) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      color: Color(0xFFEF0003),
-                      size: 48,
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Couldn\'t reach the catalog. Check your connection and try again.',
-                      style: TextStyle(color: Colors.white70),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFEF0003),
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: () =>
-                              _store.fetchTvDetail(widget.tvId),
-                          icon: const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('Try again'),
-                        ),
-                        const SizedBox(width: 12),
-                        TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text(
-                            'Go Back',
-                            style: TextStyle(color: Colors.white70),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+            if (_store.errorMessage != null && _store.tvDetail == null) {
+              return DetailErrorView(
+                onRetry: () => _store.fetchTvDetail(widget.tvId),
+              );
+            }
+
+            final tv = _store.tvDetail;
+            if (tv == null) {
+              return const Center(
+                child: Text(
+                  'No details available',
+                  style: TextStyle(color: Colors.white70),
                 ),
-              ),
-            );
-          }
+              );
+            }
 
-          final tv = _store.tvDetail;
-          if (tv == null) {
-            return const Center(
-              child: Text(
-                'No details available',
-                style: TextStyle(color: Colors.white70),
-              ),
+            return CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: DetailHero(
+                    backdropPath: tv.backdropPath,
+                    actions: [
+                      Observer(
+                        builder: (_) {
+                          final inList =
+                              watchlistStore.cachedContains(
+                                widget.tvId,
+                                'tv',
+                              ) ??
+                              false;
+                          return WatchlistGlassButton(
+                            inList: inList,
+                            onTap:
+                                () => watchlistStore.toggle(
+                                  tmdbId: widget.tvId,
+                                  mediaType: 'tv',
+                                  title: tv.name,
+                                  posterPath: tv.posterPath,
+                                ),
+                          );
+                        },
+                      ),
+                    ],
+                    child: _buildBody(tv),
+                  ),
+                ),
+                if (tv.seasons.isNotEmpty)
+                  SliverToBoxAdapter(child: _buildSeasonPicker(tv)),
+                _buildEpisodeList(),
+                const SliverToBoxAdapter(child: SizedBox(height: 40)),
+              ],
             );
-          }
-
-          return CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(child: _buildHeader(tv)),
-              SliverToBoxAdapter(child: _buildBody(tv)),
-              if (tv.seasons.isNotEmpty)
-                SliverToBoxAdapter(child: _buildSeasonPicker(tv)),
-              _buildEpisodeList(),
-              const SliverToBoxAdapter(child: SizedBox(height: 40)),
-            ],
-          );
-        },
+          },
+        ),
       ),
-    );
-  }
-
-  Widget _buildHeader(TvDetail tv) {
-    return Stack(
-      children: [
-        if (tv.backdropPath != null)
-          Image.network(
-            'https://image.tmdb.org/t/p/w780${tv.backdropPath}',
-            height: 280,
-            width: double.infinity,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) =>
-                Container(height: 280, color: Colors.grey[900]),
-          )
-        else
-          Container(height: 280, color: Colors.grey[900]),
-        Positioned.fill(
-          child: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Colors.transparent, Color(0xFF18181A)],
-                stops: [0.4, 1.0],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          top: MediaQuery.of(context).padding.top + 8,
-          left: 8,
-          child: IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ),
-        Positioned(
-          top: MediaQuery.of(context).padding.top + 8,
-          right: 8,
-          child: Observer(builder: (_) {
-            final inList =
-                watchlistStore.cachedContains(widget.tvId, 'tv') ?? false;
-            return IconButton(
-              icon: Icon(
-                inList
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_outline_rounded,
-                color: inList ? const Color(0xFFF7BB0D) : Colors.white,
-              ),
-              onPressed: () => watchlistStore.toggle(
-                tmdbId: widget.tvId,
-                mediaType: 'tv',
-                title: tv.name,
-                posterPath: tv.posterPath,
-              ),
-            );
-          }),
-        ),
-      ],
     );
   }
 
   Widget _buildBody(TvDetail tv) {
+    final firstSeason =
+        tv.seasons.isNotEmpty ? tv.seasons.first.seasonNumber : 1;
     return FadeInUp(
       duration: const Duration(milliseconds: 380),
       offset: 20,
       child: CenteredMaxWidth(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            tv.name ?? 'Unknown',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 26,
-              fontWeight: FontWeight.bold,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              tv.name ?? 'Unknown',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.9,
+                height: 1.1,
+                shadows: [Shadow(color: Color(0x99000000), blurRadius: 18)],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              if (_formatYear(tv.firstAirDate).isNotEmpty) ...[
-                Text(
-                  _formatYear(tv.firstAirDate),
-                  style: const TextStyle(color: Colors.white70, fontSize: 14),
-                ),
-                const SizedBox(width: 12),
-              ],
-              if (tv.numberOfSeasons != null && tv.numberOfSeasons! > 0) ...[
-                Text(
+            const SizedBox(height: 12),
+            DetailMetaRow(
+              items: [
+                _formatYear(tv.firstAirDate),
+                if (tv.numberOfSeasons != null && tv.numberOfSeasons! > 0)
                   '${tv.numberOfSeasons} Season${tv.numberOfSeasons == 1 ? '' : 's'}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 14),
-                ),
-                const SizedBox(width: 12),
               ],
-              if (tv.voteAverage != null) ...[
-                const Icon(Icons.star, color: Color(0xFFF7BB0D), size: 16),
-                const SizedBox(width: 4),
-                Text(
-                  tv.voteAverage!.toStringAsFixed(1),
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: !_lastWatchedLoaded
-                ? Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white12,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                  )
-                : SqueezeButton(
-              onTap: () {
-                if (_lastWatched != null) {
-                  _playEpisode(
-                    _lastWatched!.seasonNumber ?? 1,
-                    _lastWatched!.episodeNumber ?? 1,
-                    progressSeconds: _lastWatched!.progressSeconds,
-                  );
-                } else {
-                  final firstSeason = tv.seasons.isNotEmpty
-                      ? tv.seasons.first.seasonNumber
-                      : 1;
-                  _playEpisode(firstSeason, 1);
-                }
-              },
-              child: Container(
-                height: 52,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      _lastWatched != null
-                          ? Icons.play_circle_outline_rounded
-                          : Icons.play_arrow,
-                      size: 28,
-                      color: Colors.black,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
+              rating: tv.voteAverage,
+            ),
+            const SizedBox(height: 20),
+            !_lastWatchedLoaded
+                ? const PlayButtonPlaceholder()
+                : HaloButton(
+                  icon: Icons.play_arrow_rounded,
+                  label:
                       _lastWatched != null
                           ? 'Resume S${_lastWatched!.seasonNumber} · E${_lastWatched!.episodeNumber}'
-                          : (() {
-                              final s = tv.seasons.isNotEmpty
-                                  ? tv.seasons.first.seasonNumber
-                                  : 1;
-                              return 'Play S$s · E1';
-                            })(),
+                          : 'Play S$firstSeason · E1',
+                  onTap: () {
+                    if (_lastWatched != null) {
+                      _playEpisode(
+                        _lastWatched!.seasonNumber ?? 1,
+                        _lastWatched!.episodeNumber ?? 1,
+                        progressSeconds: _lastWatched!.progressSeconds,
+                      );
+                    } else {
+                      _playEpisode(firstSeason, 1);
+                    }
+                  },
+                ),
+            if (_lastWatched != null &&
+                _lastWatched!.durationSeconds != null &&
+                _lastWatched!.durationSeconds! > 0) ...[
+              const SizedBox(height: 12),
+              GlowProgressBar(
+                height: 4,
+                value:
+                    _lastWatched!.progressSeconds /
+                    _lastWatched!.durationSeconds!,
+              ),
+            ],
+            const SizedBox(height: 22),
+            if (tv.tagline != null && tv.tagline!.isNotEmpty) ...[
+              Text(
+                tv.tagline!,
+                style: const TextStyle(
+                  color: Colors.white60,
+                  fontSize: 14,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (tv.overview != null && tv.overview!.isNotEmpty) ...[
+              Text(
+                tv.overview!,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 14.5,
+                  height: 1.55,
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
+            if (tv.genres.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final g in tv.genres)
+                    GlassChip(
+                      label: g.name,
+                      onTap:
+                          () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder:
+                                  (_) => GenreResultsPage(
+                                    genreId: g.id,
+                                    genreName: g.name,
+                                    mediaType: 'tv',
+                                  ),
+                            ),
+                          ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+            ],
+            if (tv.creatorName != null) ...[
+              Text.rich(
+                TextSpan(
+                  children: [
+                    const TextSpan(
+                      text: 'Created by  ',
+                      style: TextStyle(color: Colors.white38, fontSize: 13),
+                    ),
+                    TextSpan(
+                      text: tv.creatorName,
                       style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.black,
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-          ),
-          if (_lastWatched != null &&
-              _lastWatched!.durationSeconds != null &&
-              _lastWatched!.durationSeconds! > 0) ...[
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(2),
-              child: LinearProgressIndicator(
-                value: (_lastWatched!.progressSeconds /
-                        _lastWatched!.durationSeconds!)
-                    .clamp(0.0, 1.0),
-                minHeight: 3,
-                backgroundColor: Colors.white12,
-                valueColor:
-                    const AlwaysStoppedAnimation(Color(0xFFEF0003)),
-              ),
-            ),
+              const SizedBox(height: 20),
+            ],
           ],
-          const SizedBox(height: 16),
-          if (tv.tagline != null && tv.tagline!.isNotEmpty) ...[
-            Text(
-              tv.tagline!,
-              style: const TextStyle(
-                color: Colors.white60,
-                fontSize: 14,
-                fontStyle: FontStyle.italic,
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-          if (tv.overview != null && tv.overview!.isNotEmpty) ...[
-            Text(
-              tv.overview!,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 14,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-          if (tv.genres.isNotEmpty) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: tv.genres
-                  .map(
-                    (g) => SqueezeButton(
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => GenreResultsPage(
-                            genreId: g.id,
-                            genreName: g.name,
-                            mediaType: 'tv',
-                          ),
-                        ),
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white12,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          g.name,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 16),
-          ],
-          if (tv.creatorName != null) ...[
-            Text.rich(
-              TextSpan(
-                children: [
-                  const TextSpan(
-                    text: 'Created by: ',
-                    style: TextStyle(color: Colors.white54, fontSize: 13),
-                  ),
-                  TextSpan(
-                    text: tv.creatorName,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
-        ],
-      ),
+        ),
       ),
     );
   }
@@ -482,95 +342,82 @@ class _TvDetailPageState extends State<TvDetailPage> {
     final singleSeason = tv.seasons.length <= 1;
     final currentSeason = tv.seasons.firstWhere(
       (s) => s.seasonNumber == _store.selectedSeasonNumber,
-      orElse: () => tv.seasons.isNotEmpty
-          ? tv.seasons.first
-          : tv.seasons.first, // safe: only called when seasons isn't empty
+      orElse: () => tv.seasons.first, // safe: only called when non-empty
+    );
+    const seasonStyle = TextStyle(
+      color: Colors.white,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
     );
 
     return CenteredMaxWidth(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
       child: Row(
         children: [
-          const Text(
-            'Episodes',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
+          const DetailSectionTitle('Episodes'),
           const Spacer(),
           // Constrained so a long season name (e.g. "Season 1: The Original
           // Sin") truncates with ellipsis instead of pushing the row off
           // screen.
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 220),
-            child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF35343E),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.08),
-                    width: 1,
-                  ),
-                ),
-                child: singleSeason
-                    ? Padding(
+            child: Glass(
+              blur: 0,
+              shadow: false,
+              borderRadius: BorderRadius.circular(14),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child:
+                  singleSeason
+                      ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         child: Text(
                           currentSeason.name ??
                               'Season ${currentSeason.seasonNumber}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: seasonStyle,
                         ),
                       )
-                    : DropdownButtonHideUnderline(
+                      : DropdownButtonHideUnderline(
                         child: DropdownButton<int>(
                           value: _store.selectedSeasonNumber,
-                          dropdownColor: const Color(0xFF35343E),
+                          dropdownColor: AppColors.surfaceHigh,
+                          borderRadius: BorderRadius.circular(16),
                           isExpanded: true,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: seasonStyle,
                           icon: const Icon(
                             Icons.keyboard_arrow_down_rounded,
                             color: Colors.white70,
                           ),
-                          selectedItemBuilder: (_) => tv.seasons
-                              .map((s) => Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      s.name ?? 'Season ${s.seasonNumber}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
+                          selectedItemBuilder:
+                              (_) =>
+                                  tv.seasons
+                                      .map(
+                                        (s) => Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: Text(
+                                            s.name ??
+                                                'Season ${s.seasonNumber}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: seasonStyle,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                          items:
+                              tv.seasons
+                                  .map(
+                                    (s) => DropdownMenuItem<int>(
+                                      value: s.seasonNumber,
+                                      child: Text(
+                                        s.name ?? 'Season ${s.seasonNumber}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                  ))
-                              .toList(),
-                          items: tv.seasons
-                              .map(
-                                (s) => DropdownMenuItem<int>(
-                                  value: s.seasonNumber,
-                                  child: Text(
-                                    s.name ?? 'Season ${s.seasonNumber}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
+                                  )
+                                  .toList(),
                           onChanged: (value) {
                             if (value != null) {
                               _store.fetchSeason(widget.tvId, value);
@@ -578,8 +425,8 @@ class _TvDetailPageState extends State<TvDetailPage> {
                           },
                         ),
                       ),
-              ),
             ),
+          ),
         ],
       ),
     );
@@ -590,9 +437,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
       return const SliverToBoxAdapter(
         child: Padding(
           padding: EdgeInsets.symmetric(vertical: 32),
-          child: Center(
-            child: CircularProgressIndicator(color: Color(0xFFEF0003)),
-          ),
+          child: Center(child: CircularProgressIndicator()),
         ),
       );
     }
@@ -601,7 +446,7 @@ class _TvDetailPageState extends State<TvDetailPage> {
     if (season == null || season.episodes.isEmpty) {
       return const SliverToBoxAdapter(
         child: Padding(
-          padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+          padding: EdgeInsets.symmetric(vertical: 24, horizontal: 20),
           child: Text(
             'No episodes available',
             style: TextStyle(color: Colors.white54),
@@ -613,18 +458,19 @@ class _TvDetailPageState extends State<TvDetailPage> {
     // Drop episodes that haven't aired yet — TMDB lists future episodes in
     // the season payload but they obviously can't be played.
     final now = DateTime.now();
-    final aired = season.episodes.where((ep) {
-      final d = ep.airDate;
-      if (d == null || d.isEmpty) return false;
-      final parsed = DateTime.tryParse(d);
-      if (parsed == null) return false;
-      return !parsed.isAfter(now);
-    }).toList();
+    final aired =
+        season.episodes.where((ep) {
+          final d = ep.airDate;
+          if (d == null || d.isEmpty) return false;
+          final parsed = DateTime.tryParse(d);
+          if (parsed == null) return false;
+          return !parsed.isAfter(now);
+        }).toList();
 
     if (aired.isEmpty) {
       return const SliverToBoxAdapter(
         child: Padding(
-          padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+          padding: EdgeInsets.symmetric(vertical: 24, horizontal: 20),
           child: Text(
             'No episodes have aired yet',
             style: TextStyle(color: Colors.white54),
@@ -639,13 +485,13 @@ class _TvDetailPageState extends State<TvDetailPage> {
       itemBuilder: (context, index) {
         final ep = aired[index];
         return CenteredMaxWidth(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
           child: _EpisodeTile(
             tvId: widget.tvId,
             episode: ep,
             onTap: () => _playEpisode(ep.seasonNumber, ep.episodeNumber),
-            onDownload: () =>
-                _downloadEpisode(ep.seasonNumber, ep.episodeNumber),
+            onDownload:
+                () => _downloadEpisode(ep.seasonNumber, ep.episodeNumber),
           ),
         );
       },
@@ -673,11 +519,11 @@ class _EpisodeTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return SqueezeButton(
       onTap: onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF35343E),
-          borderRadius: BorderRadius.circular(12),
-        ),
+      child: Glass(
+        blur: 0,
+        shadow: false,
+        borderRadius: BorderRadius.circular(18),
+        fillOpacity: 0.8,
         padding: const EdgeInsets.all(10),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -685,39 +531,32 @@ class _EpisodeTile extends StatelessWidget {
             Stack(
               alignment: Alignment.center,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: SizedBox(
-                    width: 130,
-                    height: 76,
-                    child: episode.stillPath != null
-                        ? Image.network(
+                PosterFrame(
+                  width: 130,
+                  height: 76,
+                  radius: 12,
+                  shadow: false,
+                  child:
+                      episode.stillPath != null
+                          ? Image.network(
                             'https://image.tmdb.org/t/p/w300${episode.stillPath}',
                             fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Container(
-                              color: Colors.black26,
-                              child: const Icon(
-                                Icons.tv_rounded,
-                                color: Colors.white24,
-                              ),
-                            ),
+                            errorBuilder:
+                                (_, __, ___) => const PosterPlaceholder(
+                                  icon: Icons.tv_rounded,
+                                ),
                           )
-                        : Container(
-                            color: Colors.black26,
-                            child: const Icon(
-                              Icons.tv_rounded,
-                              color: Colors.white24,
-                            ),
-                          ),
-                  ),
+                          : const PosterPlaceholder(icon: Icons.tv_rounded),
                 ),
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.55),
-                    shape: BoxShape.circle,
-                  ),
+                // Frosted play bubble. Fill + rim only (no blur) so a long
+                // episode list doesn't stack dozens of backdrop filters.
+                Glass(
+                  width: 34,
+                  height: 34,
+                  blur: 0,
+                  shadow: false,
+                  borderRadius: BorderRadius.circular(17),
+                  backgroundColor: Colors.black.withValues(alpha: 0.45),
                   child: const Icon(
                     Icons.play_arrow_rounded,
                     color: Colors.white,
@@ -738,7 +577,8 @@ class _EpisodeTile extends StatelessWidget {
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -770,60 +610,80 @@ class _EpisodeTile extends StatelessWidget {
             // renders idle / progress / done / cancel correctly. Hit-tested
             // before the outer SqueezeButton (taps here don't start playback).
             // Hidden on the web build (no local file system).
-            if (!kIsWeb) Observer(builder: (_) {
-              final active = downloadStore.active
-                  .where((a) => a.key == _dlKey)
-                  .toList();
-              final isDone = downloadStore.completed.any((c) =>
-                  c.tmdbId == tvId &&
-                  c.seasonNumber == episode.seasonNumber &&
-                  c.episodeNumber == episode.episodeNumber);
-              if (isDone) {
-                return const Padding(
-                  padding: EdgeInsets.only(left: 8),
-                  child: Icon(Icons.download_done_rounded,
-                      color: Color(0xFFEF0003), size: 32),
-                );
-              }
-              if (active.isNotEmpty) {
-                final a = active.first;
-                final p = a.progress.clamp(0.0, 1.0);
-                // Stack a progress ring with a ✕ cancel icon in the middle.
-                // Tap the whole thing to abort + wipe partials.
-                return Padding(
-                  padding: const EdgeInsets.only(left: 4),
-                  child: IconButton(
-                    iconSize: 44,
-                    tooltip: 'Cancel download',
-                    onPressed: () => downloadStore.cancel(a),
-                    icon: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        SizedBox(
-                          width: 32,
-                          height: 32,
-                          child: CircularProgressIndicator(
-                            value: p > 0 ? p : null,
-                            strokeWidth: 2.6,
-                            color: const Color(0xFFEF0003),
-                            backgroundColor: Colors.white12,
+            if (!kIsWeb)
+              Observer(
+                builder: (_) {
+                  final active =
+                      downloadStore.active
+                          .where((a) => a.key == _dlKey)
+                          .toList();
+                  final isDone = downloadStore.completed.any(
+                    (c) =>
+                        c.tmdbId == tvId &&
+                        c.seasonNumber == episode.seasonNumber &&
+                        c.episodeNumber == episode.episodeNumber,
+                  );
+                  if (isDone) {
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 8, top: 4),
+                      child: Icon(
+                        Icons.download_done_rounded,
+                        color: AppColors.accentBright,
+                        size: 28,
+                        shadows: [
+                          Shadow(
+                            color: AppColors.accent.withValues(alpha: 0.9),
+                            blurRadius: 14,
                           ),
+                        ],
+                      ),
+                    );
+                  }
+                  if (active.isNotEmpty) {
+                    final a = active.first;
+                    final p = a.progress.clamp(0.0, 1.0);
+                    // Stack a progress ring with a ✕ cancel icon in the middle.
+                    // Tap the whole thing to abort + wipe partials.
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: IconButton(
+                        iconSize: 44,
+                        tooltip: 'Cancel download',
+                        onPressed: () => downloadStore.cancel(a),
+                        icon: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            SizedBox(
+                              width: 30,
+                              height: 30,
+                              child: CircularProgressIndicator(
+                                value: p > 0 ? p : null,
+                                strokeWidth: 2.4,
+                                color: AppColors.accentBright,
+                                backgroundColor: Colors.white12,
+                              ),
+                            ),
+                            const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 15,
+                            ),
+                          ],
                         ),
-                        const Icon(Icons.close_rounded,
-                            color: Colors.white, size: 16),
-                      ],
+                      ),
+                    );
+                  }
+                  return IconButton(
+                    iconSize: 28,
+                    icon: const Icon(
+                      Icons.download_rounded,
+                      color: Colors.white70,
                     ),
-                  ),
-                );
-              }
-              return IconButton(
-                iconSize: 32,
-                icon: const Icon(Icons.download_rounded,
-                    color: Colors.white70),
-                tooltip: 'Download',
-                onPressed: onDownload,
-              );
-            }),
+                    tooltip: 'Download',
+                    onPressed: onDownload,
+                  );
+                },
+              ),
           ],
         ),
       ),

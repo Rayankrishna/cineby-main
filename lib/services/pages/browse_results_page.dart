@@ -5,6 +5,8 @@ import 'package:app_web_ui/services/pages/movie_detail_page.dart';
 import 'package:app_web_ui/services/pages/tv_detail_page.dart';
 import 'package:app_web_ui/services/responsive.dart';
 import 'package:app_web_ui/services/tmdb_client.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:flutter/material.dart';
 
@@ -57,8 +59,7 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
   void _onScroll() {
     if (!_scroll.hasClients) return;
     // Prefetch when within ~600px of the bottom.
-    if (_scroll.position.pixels >=
-        _scroll.position.maxScrollExtent - 600) {
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 600) {
       _loadNextPage();
     }
   }
@@ -91,21 +92,23 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
         if (d == null || d.isAfter(now)) continue;
         _seenIds.add(r.id);
         // /discover omits media_type — patch it so cards route correctly.
-        fresh.add(SearchResult(
-          id: r.id,
-          title: r.title,
-          name: r.name,
-          originalTitle: r.originalTitle,
-          originalName: r.originalName,
-          overview: r.overview,
-          posterPath: r.posterPath,
-          backdropPath: r.backdropPath,
-          mediaType: widget.mediaType,
-          releaseDate: r.releaseDate,
-          firstAirDate: r.firstAirDate,
-          voteAverage: r.voteAverage,
-          voteCount: r.voteCount,
-        ));
+        fresh.add(
+          SearchResult(
+            id: r.id,
+            title: r.title,
+            name: r.name,
+            originalTitle: r.originalTitle,
+            originalName: r.originalName,
+            overview: r.overview,
+            posterPath: r.posterPath,
+            backdropPath: r.backdropPath,
+            mediaType: widget.mediaType,
+            releaseDate: r.releaseDate,
+            firstAirDate: r.firstAirDate,
+            voteAverage: r.voteAverage,
+            voteCount: r.voteCount,
+          ),
+        );
       }
       if (!mounted) return;
       setState(() {
@@ -135,9 +138,11 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => r.mediaType == 'tv'
-            ? TvDetailPage(tvId: r.id)
-            : MovieDetailPage(movieId: r.id),
+        builder:
+            (_) =>
+                r.mediaType == 'tv'
+                    ? TvDetailPage(tvId: r.id)
+                    : MovieDetailPage(movieId: r.id),
       ),
     );
   }
@@ -145,21 +150,16 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF18181A),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF18181A),
-        elevation: 0,
-        title: Text(widget.genreName),
-      ),
-      body: _buildBody(),
+      backgroundColor: AppColors.bg,
+      extendBodyBehindAppBar: true,
+      appBar: GlassAppBar(title: widget.genreName),
+      body: AmbientBackground(child: _buildBody()),
     );
   }
 
   Widget _buildBody() {
     if (_initialLoad) {
-      return const Center(
-        child: CircularProgressIndicator(color: Color(0xFFEF0003)),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
     if (_items.isEmpty) {
       return Center(
@@ -180,7 +180,12 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            GlassAppBar.inset(context) + 14,
+            16,
+            8,
+          ),
           sliver: SliverGrid(
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
@@ -198,20 +203,17 @@ class _GenreResultsPageState extends State<GenreResultsPage> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(0, 8, 0, 120),
             child: Center(
-              child: hasMore
-                  ? const SizedBox(
-                      width: 26,
-                      height: 26,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        color: Color(0xFFEF0003),
+              child:
+                  hasMore
+                      ? const SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: CircularProgressIndicator(strokeWidth: 2.4),
+                      )
+                      : const Text(
+                        'That\'s everything',
+                        style: TextStyle(color: Colors.white38, fontSize: 12.5),
                       ),
-                    )
-                  : const Text(
-                      'That\'s everything',
-                      style:
-                          TextStyle(color: Colors.white38, fontSize: 12.5),
-                    ),
             ),
           ),
         ),
@@ -251,21 +253,26 @@ class _PersonFilmographyPageState extends State<PersonFilmographyPage> {
       tmdbDio.get(personMovieCreditsUrl(widget.personId)),
       tmdbDio.get(personTvCreditsUrl(widget.personId)),
     ]);
-    final movies = (results[0].data['cast'] as List<dynamic>? ?? [])
-        .map((e) => _personCreditToSearchResult(
-              e as Map<String, dynamic>,
-              mediaType: 'movie',
-            ))
-        .toList();
-    final tv = (results[1].data['cast'] as List<dynamic>? ?? [])
-        .map((e) => _personCreditToSearchResult(
-              e as Map<String, dynamic>,
-              mediaType: 'tv',
-            ))
-        .toList();
-    final all = [...movies, ...tv]..sort(
-        (a, b) => (b.voteCount ?? 0).compareTo(a.voteCount ?? 0),
-      );
+    final movies =
+        (results[0].data['cast'] as List<dynamic>? ?? [])
+            .map(
+              (e) => _personCreditToSearchResult(
+                e as Map<String, dynamic>,
+                mediaType: 'movie',
+              ),
+            )
+            .toList();
+    final tv =
+        (results[1].data['cast'] as List<dynamic>? ?? [])
+            .map(
+              (e) => _personCreditToSearchResult(
+                e as Map<String, dynamic>,
+                mediaType: 'tv',
+              ),
+            )
+            .toList();
+    final all = [...movies, ...tv]
+      ..sort((a, b) => (b.voteCount ?? 0).compareTo(a.voteCount ?? 0));
     return all;
   }
 
@@ -293,13 +300,10 @@ class _PersonFilmographyPageState extends State<PersonFilmographyPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF18181A),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF18181A),
-        elevation: 0,
-        title: Text(widget.personName),
-      ),
-      body: _ResultsBody(future: _future!),
+      backgroundColor: AppColors.bg,
+      extendBodyBehindAppBar: true,
+      appBar: GlassAppBar(title: widget.personName),
+      body: AmbientBackground(child: _ResultsBody(future: _future!)),
     );
   }
 }
@@ -312,9 +316,11 @@ class _ResultsBody extends StatelessWidget {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => r.mediaType == 'tv'
-            ? TvDetailPage(tvId: r.id)
-            : MovieDetailPage(movieId: r.id),
+        builder:
+            (_) =>
+                r.mediaType == 'tv'
+                    ? TvDetailPage(tvId: r.id)
+                    : MovieDetailPage(movieId: r.id),
       ),
     );
   }
@@ -325,9 +331,7 @@ class _ResultsBody extends StatelessWidget {
       future: future,
       builder: (ctx, snap) {
         if (snap.connectionState != ConnectionState.done) {
-          return const Center(
-            child: CircularProgressIndicator(color: Color(0xFFEF0003)),
-          );
+          return const Center(child: CircularProgressIndicator());
         }
         if (snap.hasError) {
           return Center(
@@ -341,9 +345,10 @@ class _ResultsBody extends StatelessWidget {
             ),
           );
         }
-        final items = (snap.data ?? const <SearchResult>[])
-            .where((r) => r.posterPath != null)
-            .toList();
+        final items =
+            (snap.data ?? const <SearchResult>[])
+                .where((r) => r.posterPath != null)
+                .toList();
         if (items.isEmpty) {
           return const Center(
             child: Text(
@@ -355,7 +360,12 @@ class _ResultsBody extends StatelessWidget {
         final width = MediaQuery.of(context).size.width;
         final columns = posterGridColumns(width);
         return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            GlassAppBar.inset(context) + 14,
+            16,
+            120,
+          ),
           physics: const AlwaysScrollableScrollPhysics(),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
@@ -390,18 +400,14 @@ Widget browsePosterCard(SearchResult r, VoidCallback onTap) {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+          child: PosterFrame(
+            width: double.infinity,
             child: Image.network(
               'https://image.tmdb.org/t/p/w300${r.posterPath}',
               fit: BoxFit.cover,
               width: double.infinity,
-              errorBuilder: (_, __, ___) => Container(
-                color: const Color(0xFF35343E),
-                child: const Center(
-                  child: Icon(Icons.movie_rounded, color: Colors.white24),
-                ),
-              ),
+              height: double.infinity,
+              errorBuilder: (_, __, ___) => const PosterPlaceholder(),
             ),
           ),
         ),
@@ -414,8 +420,9 @@ Widget browsePosterCard(SearchResult r, VoidCallback onTap) {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.1,
               height: 1.25,
             ),
           ),

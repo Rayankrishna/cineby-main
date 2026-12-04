@@ -1500,10 +1500,8 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     // Restore free rotation (matches the global default from main.dart),
     // not portrait-only — so tablets keep landscape after closing the player.
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-    SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.manual,
-      overlays: SystemUiOverlay.values,
-    );
+    // Back to the app-wide edge-to-edge mode set in main.dart.
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
 
