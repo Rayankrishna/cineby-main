@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_web_ui/services/browser_headers.dart';
 import 'package:dio/dio.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -113,6 +114,7 @@ class DownloadService {
       episodeNumber: episodeNumber,
     );
 
+    headers = _requestHeaders(headers);
     final lower = url.toLowerCase();
     final isHls = lower.contains('.m3u8');
 
@@ -136,6 +138,21 @@ class DownloadService {
     }
 
     return playablePath;
+  }
+
+  /// The captured stream headers, made browser-like: `sec-*` dropped (the
+  /// WebView's own, which CDNs reject from elsewhere) and a browser
+  /// User-Agent added when none was captured — iOS never captures request
+  /// headers, and Dart's default UA gets segment requests refused with 403.
+  Map<String, String> _requestHeaders(Map<String, String> captured) {
+    final out = <String, String>{};
+    captured.forEach((k, v) {
+      if (!k.toLowerCase().startsWith('sec-')) out[k] = v;
+    });
+    if (!out.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+      out['User-Agent'] = browserUserAgent;
+    }
+    return out;
   }
 
   Future<String> _downloadMp4(
@@ -178,6 +195,12 @@ class DownloadService {
       throw const DownloadCancelledException();
     }
     final manifestRes = await http.get(Uri.parse(url), headers: headers);
+    if (manifestRes.statusCode < 200 || manifestRes.statusCode >= 300) {
+      throw HttpException(
+        'playlist returned ${manifestRes.statusCode}',
+        uri: Uri.parse(url),
+      );
+    }
     final manifest = manifestRes.body;
 
     // Master playlist → recurse into the highest-bandwidth variant.
@@ -206,24 +229,30 @@ class DownloadService {
     const concurrency = 8;
     final queue = List<int>.generate(segmentUris.length, (i) => i);
     int completed = 0;
+    // Set when any worker fails, so the others stop taking segments instead
+    // of downloading the rest of a video that has already failed.
+    var failed = false;
 
     Future<void> worker() async {
-      while (true) {
-        if (cancelToken?.isCancelled == true) {
-          throw const DownloadCancelledException();
+      try {
+        while (!failed) {
+          if (cancelToken?.isCancelled == true) {
+            throw const DownloadCancelledException();
+          }
+          if (queue.isEmpty) return;
+          final i = queue.removeAt(0);
+          final bytes = await _fetchSegmentBytes(segmentUris[i], headers);
+          if (cancelToken?.isCancelled == true) {
+            throw const DownloadCancelledException();
+          }
+          if (failed) return;
+          await File('${dir.path}/${localNames[i]}').writeAsBytes(bytes);
+          completed++;
+          onProgress?.call(completed / segmentUris.length);
         }
-        int i;
-        if (queue.isEmpty) return;
-        i = queue.removeAt(0);
-        final segUrl = segmentUris[i];
-        final bytes = await _fetchSegmentBytes(segUrl, headers);
-        if (cancelToken?.isCancelled == true) {
-          throw const DownloadCancelledException();
-        }
-        final segFile = File('${dir.path}/${localNames[i]}');
-        await segFile.writeAsBytes(bytes);
-        completed++;
-        onProgress?.call(completed / segmentUris.length);
+      } catch (_) {
+        failed = true;
+        rethrow;
       }
     }
 
@@ -243,10 +272,10 @@ class DownloadService {
     return manifestFile.path;
   }
 
-  /// Fetch one HLS segment with retry-on-transient-failure. 500 / 502 / 503 /
-  /// 504 / 429 / network errors get retried with exponential backoff
-  /// (400ms, 800ms, 1600ms). 4xx (other than 429) and the last attempt's
-  /// failure are rethrown. This is what makes the difference between
+  /// Fetch one HLS segment with retry-on-transient-failure. 5xx / 429 / 403
+  /// / network errors get retried with exponential backoff (400ms, 800ms,
+  /// 1600ms) — CDNs also answer bursts of parallel requests with 403. Other
+  /// 4xx and the last attempt's failure are rethrown. This is what makes the difference between
   /// "reached 99% and exploded" and a clean finish — CDN-edge hiccups on
   /// the last few segments are the common cause of mid-download 500s.
   Future<List<int>> _fetchSegmentBytes(
@@ -256,23 +285,25 @@ class DownloadService {
     const maxAttempts = 4;
     Object? lastError;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      http.Response? res;
       try {
-        final res = await http.get(Uri.parse(url), headers: headers);
+        res = await http.get(Uri.parse(url), headers: headers);
+      } catch (e) {
+        lastError = e; // network error — retry
+      }
+      if (res != null) {
         final code = res.statusCode;
         if (code >= 200 && code < 300) return res.bodyBytes;
-        // Permanent client errors — no point retrying.
-        if (code >= 400 && code < 500 && code != 429) {
-          throw HttpException(
-            'segment returned $code',
-            uri: Uri.parse(url),
-          );
-        }
-        lastError = HttpException(
+        final error = HttpException(
           'segment returned $code',
           uri: Uri.parse(url),
         );
-      } catch (e) {
-        lastError = e;
+        // Permanent client errors — no point retrying. (Thrown outside the
+        // network try/catch, which would otherwise retry them too.)
+        if (code >= 400 && code < 500 && code != 429 && code != 403) {
+          throw error;
+        }
+        lastError = error;
       }
       if (attempt < maxAttempts - 1) {
         await Future.delayed(Duration(milliseconds: 400 * (1 << attempt)));

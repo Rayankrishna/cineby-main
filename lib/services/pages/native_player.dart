@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:app_web_ui/services/pages/webview.dart';
 import 'package:app_web_ui/services/server_vote_service.dart';
 import 'package:app_web_ui/services/stream_servers.dart';
+import 'package:app_web_ui/services/browser_headers.dart';
+import 'package:app_web_ui/services/local_hls_server.dart';
 import 'package:app_web_ui/services/subtitle_service.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:app_web_ui/stores/history_store.dart';
@@ -59,8 +61,9 @@ class NativePlayerPage extends StatefulWidget {
   /// When set, playback reads from a local file instead of fetching via
   /// network — used by the Downloads page to play offline copies.
   /// For MP4 files: VideoPlayerController.file. For local HLS (.m3u8 with
-  /// neighbouring .ts segments): VideoPlayerController.networkUrl with a
-  /// file:// URI (ExoPlayer handles it natively).
+  /// neighbouring .ts segments): a file:// URI on Android (ExoPlayer handles
+  /// it natively), and on iOS an http://127.0.0.1 URL from [LocalHlsServer]
+  /// (AVPlayer rejects HLS from file:// URLs).
   final String? localFilePath;
 
   const NativePlayerPage({
@@ -372,6 +375,49 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   // whichever controller exists — a track picked while loading, or before a
   // Reload, still shows up once playback starts.
   WebVTTCaptionFile? _captionFile;
+  // Subtitle sync: how much later (positive) or earlier (negative) than
+  // their timestamps the captions show. Kept across Reloads, reset when a
+  // different subtitle is applied — another file has its own timing.
+  Duration _subDelay = Duration.zero;
+  static const Duration _subDelayStep = Duration(milliseconds: 250);
+  // The floating sync bar (opened from Settings → Subtitles → Sync). It sits
+  // over the video rather than in the sheet so the captions stay visible
+  // while adjusting.
+  bool _subSyncOpen = false;
+  Timer? _subSyncRepeat; // hold-to-repeat on the −/+ buttons
+
+  void _setSubDelay(Duration d) {
+    if (d == _subDelay) return;
+    setState(() => _subDelay = d);
+    // video_player looks captions up at position + offset, so showing them
+    // later means a negative offset.
+    _controller?.setCaptionOffset(-d);
+    _refreshSheet();
+  }
+
+  void _nudgeSubDelay(int dir, {int steps = 1}) =>
+      _setSubDelay(_subDelay + _subDelayStep * (dir * steps));
+
+  void _startSubDelayRepeat(int dir) {
+    _subSyncRepeat?.cancel();
+    _nudgeSubDelay(dir);
+    var ticks = 0;
+    _subSyncRepeat = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      // Speeds up to 1s steps after a second of holding, for large offsets.
+      _nudgeSubDelay(dir, steps: ++ticks > 10 ? 4 : 1);
+    });
+  }
+
+  void _stopSubDelayRepeat() {
+    _subSyncRepeat?.cancel();
+    _subSyncRepeat = null;
+  }
+
+  String _fmtSubDelay(Duration d) {
+    final s = d.inMilliseconds / 1000;
+    if (s == 0) return '0.00s';
+    return '${s > 0 ? '+' : '−'}${s.abs().toStringAsFixed(2)}s';
+  }
 
   /// Apply [vtt] (null = subtitles off) to the current controller, if any,
   /// and keep it for the next one. Returns false, leaving the current
@@ -391,6 +437,11 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     }
     _captionFile = file;
     _controller?.setClosedCaptionFile(file == null ? null : Future.value(file));
+    _setSubDelay(Duration.zero);
+    if (file == null && _subSyncOpen) {
+      _stopSubDelayRepeat();
+      setState(() => _subSyncOpen = false);
+    }
     return true;
   }
 
@@ -560,21 +611,30 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   /// convert it to WebVTT, and apply it.
   Future<void> _pickLocalSubtitle() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['srt', 'vtt'],
-        withData: true,
-      );
+      // Not FileType.custom: file_picker filters by MIME type (Android) or
+      // UTI (iOS), and neither OS has a reliable one for .srt — file
+      // providers report it as octet-stream/text/plain, so .srt files showed
+      // up greyed out. Pick any file and check the extension here instead.
+      final result = await FilePicker.platform.pickFiles(type: FileType.any);
       if (result == null || result.files.isEmpty) return;
       final f = result.files.first;
+      final ext = f.extension?.toLowerCase();
+      if (ext != 'srt' && ext != 'vtt') {
+        BotToast.showText(text: 'Pick a .srt or .vtt subtitle file.');
+        return;
+      }
+      // Subtitle files are well under 1 MB; refuse anything huge rather
+      // than reading it into memory.
+      if (f.size > 10 * 1024 * 1024) {
+        BotToast.showText(text: 'That file is too large to be subtitles.');
+        return;
+      }
       var bytes = f.bytes;
       if (bytes == null && f.path != null) {
         bytes = await File(f.path!).readAsBytes();
       }
       if (bytes == null) return;
-      // SRT files are commonly Windows-1252/latin1; allowMalformed keeps them
-      // readable either way.
-      final text = utf8.decode(bytes, allowMalformed: true);
+      final text = decodeSubtitleBytes(bytes);
       if (!text.contains('-->')) {
         BotToast.showText(text: 'That file has no subtitle cues.');
         return;
@@ -704,6 +764,20 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
               headerWidget =
                   header('Subtitles', Icons.subtitles_rounded, showBack: true);
               children = [
+                // Timing adjustment for the active subtitle. Closes the
+                // sheet so the captions are visible while syncing.
+                if (_activeSubtitleUrl != null) ...[
+                  _settingsNavRow(
+                    icon: Icons.av_timer_rounded,
+                    label: 'Sync',
+                    value: _fmtSubDelay(_subDelay),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      setState(() => _subSyncOpen = true);
+                    },
+                  ),
+                  const Divider(color: Colors.white12, height: 8),
+                ],
                 _settingsRow(
                   label: 'Off',
                   icon: Icons.subtitles_off_rounded,
@@ -1012,7 +1086,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     final gen = ++_loadGen;
     _loadSawBackground = !_inForeground;
     try {
-      await _startController(_createController(withHeaders: true), gen);
+      await _startController(await _createController(withHeaders: true), gen);
     } catch (e) {
       if (!mounted || gen != _loadGen) return;
       if (e is TimeoutException && _loadSawBackground) {
@@ -1029,7 +1103,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         _retriedWithoutHeaders = true;
         _loadSawBackground = !_inForeground;
         try {
-          await _startController(_createController(withHeaders: false), gen);
+          await _startController(await _createController(withHeaders: false), gen);
           return;
         } catch (e2) {
           if (!mounted || gen != _loadGen) return;
@@ -1057,25 +1131,32 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     }
   }
 
-  VideoPlayerController _createController({required bool withHeaders}) {
+  Future<VideoPlayerController> _createController(
+      {required bool withHeaders}) async {
     // iOS draws through AVPlayerLayer (a platform view) instead of a Flutter
     // texture. It keeps the frame's real shape by itself, even when the
     // plugin reports no size for an HLS stream (see [_videoSize]); a texture
     // just stretches to whatever box it's given.
     final viewType =
         Platform.isIOS ? VideoViewType.platformView : VideoViewType.textureView;
-    // Local file → use VideoPlayerController.file for MP4, networkUrl with
-    // a file:// URI for HLS (ExoPlayer recognises the manifest extension).
+    // Local file → use VideoPlayerController.file for MP4. Local HLS goes
+    // through networkUrl: a file:// URI on Android (ExoPlayer recognises the
+    // manifest extension), but on iOS AVPlayer fails file:// HLS with
+    // "unsupported URL" (-1002), so it's served over loopback HTTP instead.
     // Otherwise fall back to the network constructor with captured headers.
     final local = widget.localFilePath;
     if (local != null) {
       if (!File(local).existsSync()) {
         throw FileSystemException('Downloaded file not found', local);
       }
-      return local.endsWith('.m3u8')
-          ? VideoPlayerController.networkUrl(Uri.file(local),
-              viewType: viewType)
-          : VideoPlayerController.file(File(local), viewType: viewType);
+      if (!local.endsWith('.m3u8')) {
+        return VideoPlayerController.file(File(local), viewType: viewType);
+      }
+      final uri = Platform.isIOS
+          ? await LocalHlsServer.instance.urlFor(local)
+          : Uri.file(local);
+      return VideoPlayerController.networkUrl(uri,
+          formatHint: VideoFormat.hls, viewType: viewType);
     }
     final lower = widget.videoUrl.toLowerCase();
     final formatHint = lower.contains('.m3u8')
@@ -1109,12 +1190,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         headers['Origin'] = origin;
       }
     }
-    headers['User-Agent'] = Platform.isIOS
-        ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
-            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 '
-            'Mobile/15E148 Safari/604.1'
-        : 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+    headers['User-Agent'] = browserUserAgent;
     return headers;
   }
 
@@ -1188,6 +1264,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       if (captions != null) {
         controller.setClosedCaptionFile(Future.value(captions));
       }
+      controller.setCaptionOffset(-_subDelay);
       _maybeAutoPickSub();
       _refreshSheet();
       _saveTimer?.cancel();
@@ -1412,6 +1489,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     _vDragHideTimer?.cancel();
     _stallTimer?.cancel();
     _fitToastTimer?.cancel();
+    _subSyncRepeat?.cancel();
     // Hand brightness control back to the system.
     ScreenBrightness().resetApplicationScreenBrightness().catchError((_) {});
     _saveProgress();
@@ -1582,8 +1660,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
           ),
         ),
         if (_controlsVisible) _buildControls(c),
-        // These two sit above the controls so their dimmed backdrop
-        // doesn't grey them out.
+        // These sit above the controls so their dimmed backdrop doesn't
+        // grey them out.
+        if (_subSyncOpen) _subSyncBar(),
         // Flashes the new mode's name after a video size change.
         if (_fitToast != null)
           Positioned.fill(
@@ -1760,6 +1839,98 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   }
 
   // Rounded pill button, matching the player-page failure screen.
+  // Floating subtitle sync control: − / + shift the captions by
+  // [_subDelayStep] (hold to repeat), with reset and done. Only the bar
+  // itself takes taps; the rest of the screen still reaches the video.
+  Widget _subSyncBar() {
+    final d = _subDelay;
+    final hint = d == Duration.zero
+        ? 'Subtitle sync'
+        : d > Duration.zero
+            ? 'Subtitles later'
+            : 'Subtitles earlier';
+    Widget step(IconData icon, int dir) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _nudgeSubDelay(dir),
+          onLongPressStart: (_) => _startSubDelayRepeat(dir),
+          onLongPressEnd: (_) => _stopSubDelayRepeat(),
+          onLongPressCancel: _stopSubDelayRepeat,
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: Colors.white, size: 24),
+          ),
+        );
+    return Positioned.fill(
+      child: SafeArea(
+        child: Align(
+          alignment: const Alignment(0, -0.45),
+          child: Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.75),
+              borderRadius: BorderRadius.circular(100),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                step(Icons.remove_rounded, -1),
+                SizedBox(
+                  width: 120,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _fmtSubDelay(d),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        hint,
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                step(Icons.add_rounded, 1),
+                const SizedBox(width: 6),
+                IconButton(
+                  icon: Icon(Icons.restart_alt_rounded,
+                      color: d == Duration.zero
+                          ? Colors.white24
+                          : Colors.white70),
+                  tooltip: 'Reset sync',
+                  onPressed: d == Duration.zero
+                      ? null
+                      : () => _setSubDelay(Duration.zero),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.check_rounded,
+                      color: Color(0xFFEF0003)),
+                  tooltip: 'Done',
+                  onPressed: () {
+                    _stopSubDelayRepeat();
+                    setState(() => _subSyncOpen = false);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _pillButton({
     required IconData icon,
     required String label,

@@ -13,6 +13,31 @@ void _slog(String msg) {
   if (kDebugMode) debugPrint('[SUBS] $msg');
 }
 
+/// Decode a subtitle file's raw bytes. SRT files come in UTF-8 (with or
+/// without BOM), UTF-16 (common from Windows tools) or Windows-1252/Latin-1
+/// (most older releases); a plain lossy UTF-8 decode turns UTF-16 into
+/// unreadable text and every accented Latin-1 character into `�`.
+String decodeSubtitleBytes(List<int> bytes) {
+  if (bytes.length >= 2) {
+    final le = bytes[0] == 0xFF && bytes[1] == 0xFE;
+    final be = bytes[0] == 0xFE && bytes[1] == 0xFF;
+    if (le || be) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add(le
+            ? bytes[i] | (bytes[i + 1] << 8)
+            : (bytes[i] << 8) | bytes[i + 1]);
+      }
+      return String.fromCharCodes(units);
+    }
+  }
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return latin1.decode(bytes);
+  }
+}
+
 /// True if [text] is clearly an HTML page rather than a subtitle file.
 bool looksLikeHtml(String text) {
   final t = text.trimLeft().toLowerCase();
@@ -617,10 +642,7 @@ class SubtitleService {
             '${archive.files.map((f) => f.name).join(', ')})');
         return null;
       }
-      final raw = srt.content as List<int>;
-      // SRT files are commonly Windows-1252/latin1; utf8-with-malformed keeps
-      // it readable either way.
-      final srtText = utf8.decode(raw, allowMalformed: true);
+      final srtText = decodeSubtitleBytes(srt.content as List<int>);
       if (!srtText.contains('-->')) {
         _slog('vttForZip extracted file has no cues (not an SRT)');
         return null;
@@ -635,19 +657,66 @@ class SubtitleService {
     }
   }
 
-  /// Minimal SRT→WebVTT conversion: add the header and turn `,` millisecond
-  /// separators into `.` (the only hard format difference video_player cares
-  /// about). Cue numbers are kept as VTT cue identifiers.
+  /// SRT→WebVTT conversion that rebuilds every cue in the strict form
+  /// video_player's parser needs (`HH:MM:SS.mmm --> HH:MM:SS.mmm`, one blank
+  /// line between cues). Real-world SRT files vary in ways that parser
+  /// rejects or mis-groups: one-digit hours, 1–2 digit milliseconds, `-->`
+  /// without surrounding spaces, trailing `X1:… Y2:…` coordinates, missing
+  /// blank lines between cues, and `{\an8}` positioning tags.
   String srtToVtt(String srt) {
     var text = srt.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     if (text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF) {
       text = text.substring(1);
     }
-    text = text.replaceAllMapped(
-      RegExp(r'(\d{2}:\d{2}:\d{2}),(\d{3})'),
-      (m) => '${m.group(1)}.${m.group(2)}',
+    final timing = RegExp(
+      r'^\s*(\d+):(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?\s*-->\s*'
+      r'(\d+):(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?',
     );
-    return 'WEBVTT\n\n$text';
+    final index = RegExp(r'^\s*\d+\s*$');
+    final assTag = RegExp(r'\{\\[^}]*\}');
+
+    final out = StringBuffer('WEBVTT\n\n');
+    String? range;
+    var lines = <String>[];
+    void flush() {
+      // A bare number right before the next timing line is that cue's
+      // index, not text (files that skip the blank line between cues).
+      if (lines.isNotEmpty && index.hasMatch(lines.last)) lines.removeLast();
+      final body = lines
+          .map((l) => l.replaceAll(assTag, '').trimRight())
+          .where((l) => l.trim().isNotEmpty)
+          .join('\n');
+      if (range != null && body.isNotEmpty) out.write('$range\n$body\n\n');
+      lines = <String>[];
+    }
+
+    for (final line in text.split('\n')) {
+      final m = timing.firstMatch(line);
+      if (m == null) {
+        lines.add(line);
+        continue;
+      }
+      flush();
+      range = '${_vttTime(m, 1)} --> ${_vttTime(m, 5)}';
+    }
+    flush();
+    return out.toString();
+  }
+
+  /// Format the SRT timestamp captured at groups [g]..[g+3] of [m] as a
+  /// normalized `HH:MM:SS.mmm` (the fraction is right-padded: `,5` = 500ms).
+  String _vttTime(RegExpMatch m, int g) {
+    final frac = (m.group(g + 3) ?? '0').padRight(3, '0');
+    final d = Duration(
+      hours: int.parse(m.group(g)!),
+      minutes: int.parse(m.group(g + 1)!),
+      seconds: int.parse(m.group(g + 2)!),
+      milliseconds: int.parse(frac),
+    );
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(d.inHours)}:${two(d.inMinutes % 60)}:'
+        '${two(d.inSeconds % 60)}.'
+        '${(d.inMilliseconds % 1000).toString().padLeft(3, '0')}';
   }
 
   String _languageFromSlug(String slug) {
