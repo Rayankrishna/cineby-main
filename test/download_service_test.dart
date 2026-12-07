@@ -32,15 +32,23 @@ class _Cdn {
       }
       req.response.statusCode = code;
       if (code == 200) {
-        req.response.write(name == 'index.m3u8'
-            ? '#EXTM3U\n${List.generate(20, (i) => '#EXTINF:4,\nseg$i.ts').join('\n')}\n#EXT-X-ENDLIST\n'
-            : 'data-$name');
+        req.response.write(switch (name) {
+          // A playlist with and without ".m3u8" in its URL.
+          'index.m3u8' || 'playlist' => '#EXTM3U\n'
+              '${List.generate(20, (i) => '#EXTINF:4,\nseg$i.ts').join('\n')}\n'
+              '#EXT-X-ENDLIST\n',
+          'dash' => '<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>',
+          'page' => '<!DOCTYPE html><html><body>Just a moment…</body></html>',
+          'movie.mp4' => '\x00\x00\x00\x18ftypmp42 fake movie bytes',
+          _ => 'data-$name',
+        });
       }
       await req.response.close();
     });
   }
 
-  String get url => 'http://127.0.0.1:${server.port}/index.m3u8';
+  String get url => urlOf('index.m3u8');
+  String urlOf(String name) => 'http://127.0.0.1:${server.port}/$name';
 }
 
 void main() {
@@ -59,10 +67,11 @@ void main() {
     await docs.delete(recursive: true);
   });
 
-  Future<String> download(int id) => DownloadService.instance.download(
+  Future<String> download(int id, {String? url}) =>
+      DownloadService.instance.download(
         tmdbId: id,
         mediaType: 'movie',
-        url: cdn.url,
+        url: url ?? cdn.url,
         headers: {'Referer': 'https://embed.example/', 'sec-fetch-mode': 'cors'},
       );
 
@@ -84,5 +93,35 @@ void main() {
     cdn.status = (seg, _) => seg == 'seg2.ts' ? 404 : 200;
     await expectLater(download(3), throwsA(isA<HttpException>()));
     expect(cdn.segRequests.length, lessThan(20));
+  });
+
+  test('an HLS playlist at a URL without .m3u8 is downloaded as HLS', () async {
+    final path = await download(4, url: cdn.urlOf('playlist'));
+    expect(path, endsWith('index.m3u8'));
+    expect(File('${File(path).parent.path}/video.mp4').existsSync(), isFalse);
+    expect(cdn.segRequests.length, 20);
+  });
+
+  test('a real MP4 is kept', () async {
+    final path = await download(5, url: cdn.urlOf('movie.mp4'));
+    expect(path, endsWith('video.mp4'));
+    expect(await File(path).length(), greaterThan(8));
+  });
+
+  test('DASH and web pages fail clearly instead of saving a fake video',
+      () async {
+    await expectLater(download(6, url: cdn.urlOf('stream/index.mpd')),
+        throwsA(isA<DownloadFormatException>()
+            .having((e) => '$e', 'message', contains('DASH'))));
+    await expectLater(download(7, url: cdn.urlOf('dash')),
+        throwsA(isA<DownloadFormatException>()
+            .having((e) => '$e', 'message', contains('DASH'))));
+    await expectLater(download(8, url: cdn.urlOf('page')),
+        throwsA(isA<DownloadFormatException>()));
+    for (final id in [7, 8]) {
+      final dir = await DownloadService.instance
+          .itemDir(tmdbId: id, mediaType: 'movie');
+      expect(File('${dir.path}/video.mp4').existsSync(), isFalse);
+    }
   });
 }

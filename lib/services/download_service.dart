@@ -40,6 +40,21 @@ class DownloadCancelToken {
   }
 }
 
+/// The source isn't something the downloader can save. [toString] is the
+/// message shown on the failed row in Downloads.
+class DownloadFormatException implements Exception {
+  const DownloadFormatException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class _DashException extends DownloadFormatException {
+  const _DashException()
+      : super("This source streams in DASH, which can't be downloaded. "
+            'Try again to use another source.');
+}
+
 class DownloadCancelledException implements Exception {
   const DownloadCancelledException();
   @override
@@ -117,10 +132,11 @@ class DownloadService {
     headers = _requestHeaders(headers);
     final lower = url.toLowerCase();
     final isHls = lower.contains('.m3u8');
+    if (!isHls && lower.contains('.mpd')) throw const _DashException();
 
     final String playablePath = isHls
         ? await _downloadHls(url, headers, dir, onProgress, cancelToken)
-        : await _downloadMp4(url, headers, dir, onProgress, cancelToken);
+        : await _checkedMp4(url, headers, dir, onProgress, cancelToken);
 
     // Drop a small JSON manifest alongside so the Downloads page can render
     // a meaningful row (title, poster, duration, etc.).
@@ -153,6 +169,36 @@ class DownloadService {
       out['User-Agent'] = browserUserAgent;
     }
     return out;
+  }
+
+  /// [_downloadMp4], then a look at what actually arrived: streams without
+  /// ".m3u8" in the URL (`/playlist/…`, `master.txt`) are often HLS, and a
+  /// DASH manifest or a web page must not be kept as "video.mp4".
+  Future<String> _checkedMp4(
+    String url,
+    Map<String, String> headers,
+    Directory dir,
+    void Function(double)? onProgress,
+    DownloadCancelToken? cancelToken,
+  ) async {
+    final path = await _downloadMp4(url, headers, dir, onProgress, cancelToken);
+    final file = File(path);
+    final head = <int>[];
+    await for (final chunk in file.openRead(0, 512)) {
+      head.addAll(chunk);
+    }
+    final text = String.fromCharCodes(head).trimLeft();
+    if (text.startsWith('#EXTM3U')) {
+      await file.delete();
+      return _downloadHls(url, headers, dir, onProgress, cancelToken);
+    }
+    if (text.startsWith('<')) {
+      await file.delete();
+      if (text.contains('<MPD')) throw const _DashException();
+      throw const DownloadFormatException(
+          'The source sent a web page instead of the video. Try again.');
+    }
+    return path;
   }
 
   Future<String> _downloadMp4(

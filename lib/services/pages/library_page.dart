@@ -64,7 +64,7 @@ class _LibraryPageState extends State<LibraryPage>
             icon: const Icon(Icons.logout_rounded, color: Colors.white70),
             onPressed: () async {
               await authStore.logout();
-              if (mounted) {
+              if (context.mounted) {
                 Navigator.of(context).popUntil((r) => r.isFirst);
               }
             },

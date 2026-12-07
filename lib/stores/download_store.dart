@@ -199,7 +199,8 @@ abstract class _DownloadStore with Store {
     _refreshWakelock();
 
     try {
-      final extracted = await extractStream(embedUrl: embedUrl);
+      final extracted =
+          await extractStream(embedUrl: embedUrl, allowDash: false);
       // Drop the placeholder no matter what — start() below will add a
       // fresh active entry if extraction succeeded.
       active.removeWhere((a) => a.key == placeholder.key);
@@ -263,6 +264,7 @@ abstract class _DownloadStore with Store {
         mediaType: mediaType,
         seasonNumber: seasonNumber,
         episodeNumber: episodeNumber,
+        allowDash: false, // the downloader saves HLS and MP4 only
       );
       active.removeWhere((a) => a.key == placeholder.key);
       if (raced == null) {

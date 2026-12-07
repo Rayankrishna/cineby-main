@@ -385,17 +385,14 @@ class _MyWidgetState extends State<MyWidget> {
   // playlists and WebVTT subtitle files, plus the headers (especially
   // Referer/Origin) the underlying stream expects.
   void _captureRequest(Uri uri, Map<String, String> headers) {
+    // Absolute http(s) only — see [isStreamCandidate].
+    if (!(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) {
+      return;
+    }
     final raw = uri.toString();
     final fullLower = raw.toLowerCase();
-    if (fullLower.startsWith('blob:') || fullLower.startsWith('data:')) return;
 
-    final isVideo =
-        fullLower.contains('.m3u8') ||
-        fullLower.contains('.mp4') ||
-        fullLower.contains('.mpd') ||
-        fullLower.contains('/manifest') ||
-        fullLower.contains('/playlist') ||
-        fullLower.contains('master.txt');
+    final isVideo = isStreamCandidate(uri);
     // Skip HLS segments (.ts) — we want the manifest, not chunks.
     final isSegment =
         fullLower.contains('.ts?') ||

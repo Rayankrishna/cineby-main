@@ -7,6 +7,33 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+/// Whether a captured request URL looks like a stream (HLS/DASH/MP4 or a
+/// "/manifest" or "/playlist" endpoint) worth handing to the player. Only
+/// absolute http(s) URLs count: not blob:/data:, and not the relative ones
+/// fetch()/XHR interception reports as the page wrote them, which ExoPlayer
+/// opens as file paths (the native interceptors see those absolute).
+bool isStreamCandidate(Uri uri) {
+  if (!(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) {
+    return false;
+  }
+  final l = uri.toString().toLowerCase();
+  if (l.contains('.m3u8') ||
+      l.contains('.mp4') ||
+      l.contains('.mpd') ||
+      l.contains('master.txt')) {
+    return true;
+  }
+  if (!l.contains('/manifest') && !l.contains('/playlist')) return false;
+  // A "manifest"/"playlist" with some other file type isn't video — e.g.
+  // VidFast's "/_protection/…/manifest.vfm", which no player can read and
+  // which used to win the race over providers with real streams.
+  final name =
+      uri.pathSegments.isEmpty ? '' : uri.pathSegments.last.toLowerCase();
+  final dot = name.lastIndexOf('.');
+  return dot < 0 || const {'m3u', 'm3u8', 'mpd', 'mp4', 'txt'}
+      .contains(name.substring(dot + 1));
+}
+
 /// What `extractStream` resolves to once the headless webview has captured
 /// a stream URL from one of the embed providers.
 class ExtractedStream {
@@ -59,6 +86,8 @@ Future<ExtractedStream?> extractStream({
   Duration timeout = const Duration(seconds: 45),
   Duration subtitleGrace = const Duration(milliseconds: 800),
   StreamExtractionHandle? handle,
+  // False for downloads: the downloader handles HLS and MP4, not DASH.
+  bool allowDash = true,
 }) async {
   // Headless capture needs a native WebView. Web falls through to the
   // iframe player; Android uses shouldInterceptRequest; iOS uses
@@ -144,16 +173,14 @@ Future<ExtractedStream?> extractStream({
   }
 
   void capture(Uri uri, Map<String, String> reqHeaders) {
+    // Absolute http(s) only — see [isStreamCandidate].
+    if (!(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) {
+      return;
+    }
     final raw = uri.toString();
     final fullLower = raw.toLowerCase();
-    if (fullLower.startsWith('blob:') || fullLower.startsWith('data:')) return;
 
-    final isVideo = fullLower.contains('.m3u8') ||
-        fullLower.contains('.mp4') ||
-        fullLower.contains('.mpd') ||
-        fullLower.contains('/manifest') ||
-        fullLower.contains('/playlist') ||
-        fullLower.contains('master.txt');
+    final isVideo = isStreamCandidate(uri);
     final isSegment = fullLower.contains('.ts?') ||
         fullLower.endsWith('.ts') ||
         fullLower.contains('.m4s');
@@ -162,8 +189,9 @@ Future<ExtractedStream?> extractStream({
         fullLower.contains('/subtitle') ||
         fullLower.contains('/caption');
 
-    // iOS AVPlayer cannot play DASH — never hand those off as the winner.
-    if (Platform.isIOS && isDash(raw) && !isHls(raw)) {
+    // iOS AVPlayer cannot play DASH, and downloads can't save it — never
+    // hand those off as the winner.
+    if ((Platform.isIOS || !allowDash) && isDash(raw) && !isHls(raw)) {
       return;
     }
 
@@ -438,6 +466,7 @@ Future<RacedStream?> raceServersForStream({
   int? episodeNumber,
   List<StreamServer>? servers,
   Duration timeout = const Duration(seconds: 45),
+  bool allowDash = true,
 }) async {
   if (kIsWeb) return null;
   final list = servers ?? streamServers;
@@ -470,7 +499,11 @@ Future<RacedStream?> raceServersForStream({
         server.buildUrl(tmdbId, mediaType, seasonNumber, episodeNumber);
     // Fire-and-forget; results funnel through onSettled.
     // ignore: discarded_futures
-    extractStream(embedUrl: embedUrl, timeout: timeout, handle: handle)
+    extractStream(
+            embedUrl: embedUrl,
+            timeout: timeout,
+            handle: handle,
+            allowDash: allowDash)
         .then((res) => onSettled(server, embedUrl, handle, res))
         .catchError((_) => onSettled(server, embedUrl, handle, null));
   }

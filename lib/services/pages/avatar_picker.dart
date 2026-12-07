@@ -119,7 +119,7 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
                         ),
                         onPressed: () async {
                           await authStore.setAvatarPath(null);
-                          if (mounted) Navigator.pop(context);
+                          if (context.mounted) Navigator.pop(context);
                         },
                         child: const Text(
                           'Reset',
@@ -165,7 +165,7 @@ class _AvatarPickerSheetState extends State<AvatarPickerSheet> {
             // Store the full image URL (what the backend persists in
             // `User.avatarUrl`) — not just the TMDB path fragment.
             await authStore.setAvatarPath(fullUrl);
-            if (mounted) Navigator.pop(context);
+            if (context.mounted) Navigator.pop(context);
           },
           child: Column(
             children: [
