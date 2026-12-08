@@ -55,7 +55,6 @@ dependencies:
   screen_brightness: ^2.1.2
   volume_controller: ^3.3.3
   path_provider: ^2.1.5
-  google_fonts: ^6.2.1
   video_player: ^2.9.2
   archive: ^4.0.0
   html: ^0.15.4
@@ -112,6 +111,22 @@ flutter:
 
   assets:
     - assets/
+    - assets/fonts/inter/OFL.txt # Inter's licence, shown under Licences
+
+  # The Android app's font (see buildAppTheme); iOS uses the system font.
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/inter/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/inter/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/inter/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/inter/Inter-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/inter/Inter-ExtraBold.ttf
+          weight: 800
 
   # To add assets to your application, add an assets section, like this:
   # assets:

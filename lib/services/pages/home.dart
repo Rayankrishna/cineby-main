@@ -1,5 +1,7 @@
 import 'package:app_web_ui/models/search_model.dart';
 import 'package:app_web_ui/services/page_transitions.dart';
+import 'package:app_web_ui/services/pages/embed_frame.dart'
+    show webHasKeyboardPointer;
 import 'package:app_web_ui/services/pages/browse_results_page.dart';
 import 'package:app_web_ui/services/pages/movie_detail_page.dart';
 import 'package:app_web_ui/services/pages/tv_detail_page.dart';
@@ -11,7 +13,10 @@ import 'package:app_web_ui/shared/helper.dart';
 import 'package:app_web_ui/shared/squeeze_button.dart';
 
 import 'package:app_web_ui/stores/search_store.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 
 class MyHomePage extends StatefulWidget {
@@ -35,6 +40,30 @@ class _MyHomePageState extends State<MyHomePage> {
     // Load history first, then seed the "For You" rail from it.
     historyStore.fetch().then((_) => _loadForYou());
     _searchFocus.addListener(_onFocusChanged);
+    if (kIsWeb) HardwareKeyboard.instance.addHandler(_onSearchShortcut);
+  }
+
+  /// In a browser with a keyboard, the search field's badge advertises
+  /// ⌘K (Ctrl+K off the Mac); touch screens don't get the badge.
+  static final bool _showShortcut = kIsWeb && webHasKeyboardPointer;
+  static String get _shortcutLabel =>
+      defaultTargetPlatform == TargetPlatform.macOS ? '⌘K' : 'Ctrl K';
+
+  /// ⌘K / Ctrl+K focuses search — while Home is the visible tab and no
+  /// page is open on top of it.
+  bool _onSearchShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.keyK) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (!keys.isMetaPressed && !keys.isControlPressed) return false;
+    if (!mounted ||
+        !(ModalRoute.of(context)?.isCurrent ?? false) ||
+        !Visibility.of(context)) {
+      return false;
+    }
+    _searchFocus.requestFocus();
+    return true;
   }
 
   // Build "For You" recommendation seeds from the most recent history items
@@ -53,6 +82,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
   @override
   void dispose() {
+    if (kIsWeb) HardwareKeyboard.instance.removeHandler(_onSearchShortcut);
     _searchFocus.removeListener(_onFocusChanged);
     _searchController.dispose();
     _searchFocus.dispose();
@@ -314,7 +344,7 @@ class _MyHomePageState extends State<MyHomePage> {
                           ),
                         ),
                       ),
-                    ] else ...[
+                    ] else if (_showShortcut) ...[
                       Padding(
                         padding: const EdgeInsets.only(right: 14),
                         child: Container(
@@ -329,9 +359,9 @@ class _MyHomePageState extends State<MyHomePage> {
                               color: Colors.white.withValues(alpha: 0.1),
                             ),
                           ),
-                          child: const Text(
-                            'K',
-                            style: TextStyle(
+                          child: Text(
+                            _shortcutLabel,
+                            style: const TextStyle(
                               color: Colors.white54,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,

@@ -118,12 +118,15 @@ class Glass extends StatelessWidget {
       panel = BackdropFilter(filter: glassFilter(blur), child: panel);
     }
     panel = ClipRRect(borderRadius: borderRadius, child: panel);
-    if (shadows.isNotEmpty) {
-      panel = CustomPaint(
-        painter: OutsideShadowPainter(radius: borderRadius, shadows: shadows),
-        child: panel,
-      );
-    }
+    // Always present, even with nothing to paint: adding or removing this
+    // wrapper when the halo toggles would rebuild everything inside it from
+    // scratch, and a focused text field inside would drop its keyboard.
+    panel = CustomPaint(
+      painter: shadows.isEmpty
+          ? null
+          : OutsideShadowPainter(radius: borderRadius, shadows: shadows),
+      child: panel,
+    );
     if (width != null || height != null) {
       panel = SizedBox(width: width, height: height, child: panel);
     }

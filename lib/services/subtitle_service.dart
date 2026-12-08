@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_web_ui/services/api_client.dart';
 import 'package:app_web_ui/services/config.dart';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart';
@@ -45,7 +46,7 @@ bool looksLikeHtml(String text) {
 }
 
 /// Where a subtitle track comes from.
-enum SubtitleSource { yify, openSubtitles }
+enum SubtitleSource { yify, openSubtitles, wyzie }
 
 /// One subtitle entry scraped from yifysubtitles.ch for a title.
 class YifySubtitle {
@@ -70,10 +71,11 @@ class SubtitleTrack {
   final String language; // "English"
   final String langCode; // "en"
   final SubtitleSource source;
-  final int rank; // YIFY rating or OpenSubtitles download_count (desc sort)
+  final int rank; // YIFY rating or download count (desc sort)
   final String? zipUrl; // YIFY
-  final int? fileId; // OpenSubtitles file_id
-  final String? release; // OpenSubtitles release name (extra context)
+  final int? fileId; // OpenSubtitles file_id (fetched directly)
+  final String? serverId; // fetched through our backend instead
+  final String? release; // release name (extra context)
 
   const SubtitleTrack({
     required this.key,
@@ -83,12 +85,17 @@ class SubtitleTrack {
     required this.rank,
     this.zipUrl,
     this.fileId,
+    this.serverId,
     this.release,
   });
 
   /// Display label, e.g. "English (OpenSubtitles)".
   String get label {
-    final tag = source == SubtitleSource.yify ? 'YIFY' : 'OpenSubtitles';
+    final tag = switch (source) {
+      SubtitleSource.yify => 'YIFY',
+      SubtitleSource.openSubtitles => 'OpenSubtitles',
+      SubtitleSource.wyzie => 'Wyzie',
+    };
     return '$language ($tag)';
   }
 }
@@ -261,11 +268,15 @@ class SubtitleService {
     return englishForImdb(imdb);
   }
 
-  /// Unified English subtitle tracks for a title. Combines free YIFY (movies
-  /// only — it has no per-episode subs) with OpenSubtitles (movies AND TV
-  /// episodes via parent_imdb_id + season/episode). Searching is free; the
-  /// returned tracks are only downloaded when the player actually selects one.
-  /// YIFY tracks come first so movies default to the free source.
+  /// Unified English subtitle tracks for a title. Searching is free; the
+  /// returned tracks are only downloaded when the player selects one.
+  ///
+  /// Asks our backend first: it searches Wyzie Subs (several subtitle sites,
+  /// 1,000 requests a day) and OpenSubtitles on the server's account, and
+  /// keeps the Wyzie key off the device. Only if the backend can't be
+  /// reached or finds nothing does it fall back to calling YIFY (movies
+  /// only) and OpenSubtitles (movies and TV episodes) from here, whose
+  /// shared account allows only ~20 downloads a day.
   Future<List<SubtitleTrack>> englishTracks({
     String? imdbId,
     int? tmdbId,
@@ -273,12 +284,21 @@ class SubtitleService {
     int? seasonNumber,
     int? episodeNumber,
   }) async {
+    final isEpisode =
+        mediaType == 'tv' && seasonNumber != null && episodeNumber != null;
+    if (tmdbId != null && (mediaType != 'tv' || isEpisode)) {
+      final server = await serverTracks(
+        tmdbId: tmdbId,
+        mediaType: mediaType,
+        season: seasonNumber,
+        episode: episodeNumber,
+      );
+      if (server.isNotEmpty) return server;
+    }
     var imdb = imdbId;
     if ((imdb == null || imdb.isEmpty) && tmdbId != null) {
       imdb = await imdbIdFor(tmdbId, mediaType);
     }
-    final isEpisode =
-        mediaType == 'tv' && seasonNumber != null && episodeNumber != null;
 
     final results = await Future.wait<List<SubtitleTrack>>([
       // YIFY: movies only — its /movie-imdb endpoint 404s for TV shows.
@@ -306,11 +326,99 @@ class SubtitleService {
   }
 
   Future<String?> _vttForTrackUncached(SubtitleTrack t) {
+    if (t.serverId != null) return _serverVtt(t.serverId!);
     switch (t.source) {
       case SubtitleSource.yify:
         return vttForZip(t.zipUrl!);
       case SubtitleSource.openSubtitles:
         return _osVttForFile(t.fileId!);
+      case SubtitleSource.wyzie:
+        return Future.value(); // Wyzie tracks only come from the backend.
+    }
+  }
+
+  // --- Through our backend (Wyzie Subs first, then OpenSubtitles) ---------
+  // A slow backend shouldn't hold up the direct fallback for long.
+  static const Duration _serverTimeout = Duration(seconds: 12);
+
+  /// English tracks from the backend, best first. Empty if signed out, the
+  /// backend is unreachable, or it found nothing.
+  Future<List<SubtitleTrack>> serverTracks({
+    required int tmdbId,
+    required String mediaType,
+    int? season,
+    int? episode,
+  }) async {
+    if (!ApiClient.instance.isAuthenticated) return const [];
+    try {
+      final res = await ApiClient.instance.dio
+          .get(
+            '/subtitles',
+            queryParameters: {
+              'tmdbId': tmdbId,
+              'mediaType': mediaType,
+              if (mediaType == 'tv') 'season': season,
+              if (mediaType == 'tv') 'episode': episode,
+              'v': 2, // Lists Wyzie tracks too.
+            },
+          )
+          .timeout(_serverTimeout);
+      final items = (res.data['items'] as List?) ?? const [];
+      final out = <SubtitleTrack>[];
+      for (final raw in items) {
+        final item = raw as Map;
+        final id = item['id'];
+        if (id is! String || id.isEmpty) continue;
+        out.add(
+          SubtitleTrack(
+            key: 'srv:$id',
+            language: 'English',
+            langCode: 'en',
+            source: item['source'] == 'wyzie'
+                ? SubtitleSource.wyzie
+                : SubtitleSource.openSubtitles,
+            rank: (item['downloads'] as num?)?.toInt() ?? 0,
+            serverId: id,
+            release: item['release'] as String?,
+          ),
+        );
+      }
+      _slog('server search($mediaType $tmdbId s=$season e=$episode) '
+          '-> ${out.length} tracks');
+      return out;
+    } catch (e) {
+      _slog('server search($mediaType $tmdbId) FAILED: $e');
+      return const [];
+    }
+  }
+
+  /// Download a backend track's file and convert it to WebVTT. Kept on disk
+  /// like OpenSubtitles files, since downloads count against daily limits.
+  Future<String?> _serverVtt(String id) async {
+    final cacheKey = 'srv:$id';
+    final mem = _vttCache[cacheKey];
+    if (mem != null) return mem;
+    final disk = await _readDiskVtt(cacheKey);
+    if (disk != null) return _vttCache[cacheKey] = disk;
+    try {
+      final res = await ApiClient.instance.dio
+          .get<String>(
+            '/subtitles/file/${Uri.encodeComponent(id)}',
+            options: Options(responseType: ResponseType.plain),
+          )
+          .timeout(_serverTimeout);
+      final body = res.data ?? '';
+      if (looksLikeHtml(body) || !body.contains('-->')) {
+        _slog('server file: payload not a subtitle');
+        return null;
+      }
+      final vtt = body.trimLeft().startsWith('WEBVTT') ? body : srtToVtt(body);
+      _vttCache[cacheKey] = vtt;
+      await _writeDiskVtt(cacheKey, vtt);
+      return vtt;
+    } catch (e) {
+      _slog('server file FAILED: $e');
+      return null;
     }
   }
 
@@ -582,8 +690,19 @@ class SubtitleService {
     }
   }
 
-  String _diskName(String cacheKey) =>
-      '${cacheKey.replaceAll(RegExp(r'[^A-Za-z0-9]'), '_')}.vtt';
+  String _diskName(String cacheKey) {
+    final name = cacheKey.replaceAll(RegExp(r'[^A-Za-z0-9]'), '_');
+    if (name.length <= 100) return '$name.vtt';
+    // File names have a length limit, and backend ids for Wyzie tracks are
+    // long, so those are shortened with a hash (two 32-bit FNV-1a passes).
+    var a = 0x811c9dc5, b = 0x050c5d1f;
+    for (final c in cacheKey.codeUnits) {
+      a = ((a ^ c) * 0x01000193) & 0xFFFFFFFF;
+      b = ((b ^ c) * 0x01000193 + 1) & 0xFFFFFFFF;
+    }
+    return '${name.substring(0, 40)}_${a.toRadixString(16)}'
+        '${b.toRadixString(16)}.vtt';
+  }
 
   Future<String?> _readDiskVtt(String cacheKey) async {
     try {

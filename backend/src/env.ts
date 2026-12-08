@@ -16,6 +16,10 @@ const schema = z.object({
   OPENSUBTITLES_USER_AGENT: z.string().default('Reelix v1.0'),
   OPENSUBTITLES_USERNAME: z.string().optional(),
   OPENSUBTITLES_PASSWORD: z.string().optional(),
+  // Wyzie Subs key (free at https://sub.wyzie.io/redeem, 1,000 requests a
+  // day). When set, subtitles come from Wyzie first, OpenSubtitles second.
+  // Keep it here on the server: it must never ship inside an app.
+  WYZIE_API_KEY: z.string().optional(),
 });
 
 export const env = schema.parse(process.env);

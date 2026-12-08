@@ -3,7 +3,8 @@ import 'package:app_web_ui/services/pages/root_shell.dart';
 import 'package:app_web_ui/shared/app_theme.dart';
 import 'package:app_web_ui/stores/auth_store.dart';
 import 'package:bot_toast/bot_toast.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show LicenseEntryWithLineBreaks, LicenseRegistry, kIsWeb;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,11 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Inter (bundled for Android) is under the SIL Open Font License.
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString('assets/fonts/inter/OFL.txt');
+    yield LicenseEntryWithLineBreaks(['Inter'], license);
+  });
   // Allow free rotation — phones stay in their natural orientation, tablets
   // and foldables can use landscape so the app fills the screen instead of
   // being letterboxed with black bars on the sides.

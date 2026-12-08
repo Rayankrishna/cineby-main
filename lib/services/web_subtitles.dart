@@ -1,21 +1,30 @@
 import 'package:app_web_ui/services/api_client.dart';
+import 'package:dio/dio.dart';
 
-/// One subtitle file the backend found on OpenSubtitles.
+/// One subtitle file the backend found, on Wyzie Subs or OpenSubtitles.
 class WebSubtitleTrack {
   const WebSubtitleTrack({
-    required this.fileId,
+    required this.id,
+    required this.source,
     required this.release,
     required this.downloads,
     required this.hearingImpaired,
   });
 
-  final int fileId;
+  /// What the backend's `/subtitles/file/<id>` takes.
+  final String id;
+
+  /// 'wyzie' or 'opensubtitles'.
+  final String source;
   final String release;
   final int downloads;
   final bool hearingImpaired;
 
+  String get sourceName => source == 'wyzie' ? 'Wyzie' : 'OpenSubtitles';
+
   factory WebSubtitleTrack.fromJson(Map<String, dynamic> j) => WebSubtitleTrack(
-    fileId: (j['fileId'] as num).toInt(),
+    id: j['id'] as String? ?? '${(j['fileId'] as num).toInt()}',
+    source: j['source'] as String? ?? 'opensubtitles',
     release: j['release'] as String? ?? 'Subtitles',
     downloads: (j['downloads'] as num?)?.toInt() ?? 0,
     hearingImpaired: j['hearingImpaired'] as bool? ?? false,
@@ -30,13 +39,13 @@ class SubtitleCue {
   final String text;
 }
 
-/// Subtitles for the web player, fetched through the backend because
-/// browsers can't call OpenSubtitles directly.
+/// Subtitles for the web player, fetched through the backend: it holds the
+/// Wyzie key, and browsers can't call OpenSubtitles directly.
 class WebSubtitles {
   WebSubtitles._();
   static final WebSubtitles instance = WebSubtitles._();
 
-  final Map<int, List<SubtitleCue>> _cues = {};
+  final Map<String, List<SubtitleCue>> _cues = {};
 
   Future<List<WebSubtitleTrack>> search({
     required int tmdbId,
@@ -49,6 +58,8 @@ class WebSubtitles {
       queryParameters: {
         'tmdbId': tmdbId,
         'mediaType': mediaType,
+        // Lists Wyzie tracks too, not just OpenSubtitles.
+        'v': 2,
         if (mediaType == 'tv' && season != null) 'season': season,
         if (mediaType == 'tv' && episode != null) 'episode': episode,
       },
@@ -60,13 +71,14 @@ class WebSubtitles {
   }
 
   Future<List<SubtitleCue>> cuesFor(WebSubtitleTrack track) async {
-    final cached = _cues[track.fileId];
+    final cached = _cues[track.id];
     if (cached != null) return cached;
     final res = await ApiClient.instance.dio.get<String>(
-      '/subtitles/file/${track.fileId}',
+      '/subtitles/file/${Uri.encodeComponent(track.id)}',
+      options: Options(responseType: ResponseType.plain),
     );
     final cues = parseSubtitles(res.data ?? '');
-    _cues[track.fileId] = cues;
+    _cues[track.id] = cues;
     return cues;
   }
 }

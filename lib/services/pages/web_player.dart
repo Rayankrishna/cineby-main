@@ -2,14 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:app_web_ui/services/pages/embed_frame.dart';
+import 'package:app_web_ui/services/pages/player_ui.dart';
 import 'package:app_web_ui/services/pages/webview.dart';
 import 'package:app_web_ui/services/server_vote_service.dart';
 import 'package:app_web_ui/services/stream_servers.dart';
 import 'package:app_web_ui/services/web_subtitles.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
 import 'package:app_web_ui/stores/history_store.dart';
 import 'package:flutter/material.dart';
-
-const _accent = Color(0xFFEF0003);
 
 /// Sources offered on the web: only those our custom player can drive
 /// without a click ever reaching the provider. 111Movies takes seek commands
@@ -19,8 +19,11 @@ const _customServers = {'111Movies'};
 final List<StreamServer> _webServers =
     streamServers.where((s) => _customServers.contains(s.name)).toList();
 
-/// Height of our bottom control bar.
-const double _barHeight = 104;
+/// Height of the top and bottom control areas. Both are tall, dark
+/// gradients on purpose: they cover the provider's own title, buttons and
+/// control bar, which sit under them in the iframe.
+const double _topHeight = 144;
+const double _bottomHeight = 148;
 
 /// The web build's player — [MyWidget] uses this state when running in a
 /// browser. Browsers can't run the Android headless extractor (no request
@@ -37,6 +40,9 @@ const double _barHeight = 104;
 ///   our play and volume buttons say which key to press;
 /// * subtitles come from OpenSubtitles (through the backend) and are drawn
 ///   by us, timed from the player's progress events.
+///
+/// The playback clock lives in [_clock], so the seek bar, times and
+/// subtitles redraw as it ticks without rebuilding the whole player.
 class WebPlayerState extends State<MyWidget> {
   StreamServer? _server;
 
@@ -57,8 +63,8 @@ class WebPlayerState extends State<MyWidget> {
   // (see [_shieldFor]); there's no toggle.
   bool _shield = true;
   bool _fullscreen = false;
-  // The site's own full screen: just the player and an exit button. Mobile
-  // web starts in it; on iPhone, which can't fullscreen a page, the
+  // The site's own full screen: just the player and a couple of buttons.
+  // Mobile web starts in it; on iPhone, which can't fullscreen a page, the
   // fullscreen button uses it too.
   bool _pseudoFullscreen = false;
   bool get _isFullscreen => _fullscreen || _pseudoFullscreen;
@@ -77,6 +83,9 @@ class WebPlayerState extends State<MyWidget> {
   double _lastReportedTime = -1;
   Object? _lastEvent;
   Timer? _tick;
+  // The current position, for the widgets that show it (seek bar, times,
+  // subtitles). Updated four times a second while playing.
+  final ValueNotifier<double> _clock = ValueNotifier(0);
   // No player event for a while after loading: the provider is erroring or
   // stuck (its own error dialog can't be clicked through the shield).
   bool _stalled = false;
@@ -94,26 +103,44 @@ class WebPlayerState extends State<MyWidget> {
   static const _maxRecoveries = 5;
   bool _eventSinceLoad = false;
   // While dragging the seek bar.
-  double? _scrubTo;
+  bool _scrubbing = false;
+  // Right-hand time: remaining (−12:34) or the total length. Kept for the
+  // session, like the app's player.
+  static bool _showRemaining = true;
 
   bool _controlsVisible = true;
   Timer? _hideTimer;
+  DateTime _lastPokeAt = DateTime.fromMillisecondsSinceEpoch(0);
   // "Press Space…" hints shown above the bar.
   String? _keyHint;
   Timer? _keyHintTimer;
   bool _soundHintShown = false;
+  // Bumped when play/pause changes, to flash the icon in the middle.
+  int _playFlash = 0;
+
+  // Settings panel: null when closed, else the view shown ('main',
+  // 'subtitles', 'style', 'source'). [_panelDirection] is +1 drilling in,
+  // −1 going back, for the slide.
+  String? _panel;
+  int _panelDirection = 1;
+  // Views drilled in from, so Back returns to the right one.
+  final List<String> _panelHistory = [];
 
   // Subtitles.
-  bool _subsOpen = false;
-  bool _serversOpen = false;
   bool _subsLoading = false;
   String? _subsError;
   List<WebSubtitleTrack>? _tracks;
   WebSubtitleTrack? _track;
   List<SubtitleCue> _cues = const [];
-  double _subOffset = 0;
+  // How much later (positive) or earlier than their timestamps the captions
+  // show, in seconds — the same as the app's subtitle sync.
+  double _subDelay = 0;
+  static const _subDelayStep = 0.25;
+  SubtitleSize _subSize = SubtitleSize.medium;
+  SubtitleBackground _subBg = SubtitleBackground.box;
 
   bool get _hasTitle => widget.tmdbId != null && widget.mediaType != null;
+  bool get _multipleSources => _hasTitle && _webServers.length > 1;
 
   @override
   void initState() {
@@ -122,13 +149,14 @@ class WebPlayerState extends State<MyWidget> {
     _knownDuration = widget.durationSeconds;
     _duration = widget.durationSeconds?.toDouble();
     _baseTime = widget.initialProgressSeconds.toDouble();
+    _clock.value = _baseTime;
     _messages = listenToWindowMessages(_onMessage);
     _fullscreenSub = listenToFullscreenChange(() {
       if (mounted) setState(() => _fullscreen = appIsFullscreen());
     });
     _shield = webHasKeyboardPointer;
     // Mobile web opens the player in the site's own full screen (just the
-    // player and an exit button), not the system fullscreen.
+    // player and a couple of buttons), not the system fullscreen.
     _pseudoFullscreen = !webHasKeyboardPointer;
     // Fallback progress saving for providers that don't post player events.
     _elapsedTimer = Timer.periodic(
@@ -137,11 +165,29 @@ class WebPlayerState extends State<MyWidget> {
     );
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted) return;
-      if (_playing) setState(() {});
+      if (_playing) _clock.value = _now;
       _checkFrozen();
     });
+    _loadSubStyle();
     _pickInitialServer();
     _poke();
+  }
+
+  Future<void> _loadSubStyle() async {
+    final (size, bg) = await SubtitleStylePrefs.load();
+    if (!mounted) return;
+    setState(() {
+      if (size != null) _subSize = size;
+      if (bg != null) _subBg = bg;
+    });
+  }
+
+  void _setSubStyle({SubtitleSize? size, SubtitleBackground? bg}) {
+    setState(() {
+      if (size != null) _subSize = size;
+      if (bg != null) _subBg = bg;
+    });
+    SubtitleStylePrefs.save(size: size, bg: bg);
   }
 
   /// Start on the globally best-voted source for this title, falling back to
@@ -208,6 +254,7 @@ class WebPlayerState extends State<MyWidget> {
       _reloads++;
       _playing = false;
       _resumeSent = false;
+      _panel = null;
     });
     _watchForStall();
   }
@@ -238,7 +285,7 @@ class WebPlayerState extends State<MyWidget> {
     setState(() {
       _server = server;
       _shield = _shieldFor(server);
-      _serversOpen = false;
+      _panel = null;
       // The new source starts from scratch, so restart the elapsed-time
       // fallback from wherever we last got to.
       _gotPlayerEvent = false;
@@ -257,6 +304,7 @@ class WebPlayerState extends State<MyWidget> {
       _baseTime = _elapsedBaseline.toDouble();
       _baseAt = DateTime.now();
     });
+    _clock.value = _now;
     _watchForStall();
   }
 
@@ -269,6 +317,7 @@ class WebPlayerState extends State<MyWidget> {
     _tick?.cancel();
     _hideTimer?.cancel();
     _stallTimer?.cancel();
+    _clock.dispose();
     exitAppFullscreen();
     // Final save when the user closes the player.
     _saveElapsed();
@@ -322,38 +371,50 @@ class WebPlayerState extends State<MyWidget> {
   void _updateClock(Object? event, double time, double? duration) {
     if (!mounted) return;
     _eventSinceLoad = true;
-    if (_stalled) _stalled = false;
     if ((event == 'timeupdate' && time > _lastReportedTime) ||
         event == 'seeked' ||
         event == 'play') {
       _lastProgressAt = DateTime.now();
     }
     final wasPlaying = _playing;
-    setState(() {
-      switch (event) {
-        case 'play':
-        case 'playing':
-          _playing = true;
-        // Some players (Vidlink) also send timeupdate while paused, e.g.
-        // after a seek; only time moving forward across two updates in a
-        // row means it's playing.
-        case 'timeupdate':
-          if (_lastEvent == 'timeupdate' && time > _lastReportedTime) {
-            _playing = true;
-          }
-        case 'pause':
-        case 'ended':
-          _playing = false;
-      }
-      _lastReportedTime = time;
-      _lastEvent = event;
-      // A 'play' event reports where playback was, not where it is now.
-      if (event != 'play') {
-        _baseTime = time;
-        _baseAt = DateTime.now();
-      }
-      if (duration != null && duration > 0) _duration = duration;
-    });
+    var playing = _playing;
+    switch (event) {
+      case 'play':
+      case 'playing':
+        playing = true;
+      // Some players (Vidlink) also send timeupdate while paused, e.g.
+      // after a seek; only time moving forward across two updates in a
+      // row means it's playing.
+      case 'timeupdate':
+        if (_lastEvent == 'timeupdate' && time > _lastReportedTime) {
+          playing = true;
+        }
+      case 'pause':
+      case 'ended':
+        playing = false;
+    }
+    _lastReportedTime = time;
+    _lastEvent = event;
+    // A 'play' event reports where playback was, not where it is now.
+    if (event != 'play') {
+      _baseTime = time;
+      _baseAt = DateTime.now();
+    }
+    final newDuration = duration != null && duration > 0 ? duration : _duration;
+    final durationChanged =
+        newDuration != null &&
+        (_duration == null || (newDuration - _duration!).abs() >= 1);
+    // Rebuild only when something the controls show changed; the position
+    // itself goes through [_clock].
+    if (playing != wasPlaying || _stalled || durationChanged) {
+      setState(() {
+        _playing = playing;
+        _stalled = false;
+        if (durationChanged) _duration = newDuration;
+        if (playing != wasPlaying) _playFlash++;
+      });
+    }
+    _clock.value = _now;
     if (wasPlaying != _playing) _poke();
     if (_playing && !_soundHintShown && _shield) {
       _soundHintShown = true;
@@ -413,10 +474,9 @@ class WebPlayerState extends State<MyWidget> {
     var t = seconds < 0 ? 0.0 : seconds;
     if (d != null && t > d - 1) t = d - 1;
     _frame.post({'type': 'seek', 'time': t});
-    setState(() {
-      _baseTime = t;
-      _baseAt = DateTime.now();
-    });
+    _baseTime = t;
+    _baseAt = DateTime.now();
+    _clock.value = t;
     _poke();
   }
 
@@ -505,20 +565,37 @@ class WebPlayerState extends State<MyWidget> {
   /// Shows the controls and restarts the auto-hide timer.
   void _poke() {
     if (!mounted) return;
+    _lastPokeAt = DateTime.now();
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), _maybeHide);
   }
 
-  void _maybeHide() {
-    if (!mounted ||
-        !_playing ||
-        _subsOpen ||
-        _serversOpen ||
-        _scrubTo != null) {
+  /// Mouse moves arrive dozens of times a second; restarting the hide timer
+  /// a few times a second is plenty.
+  void _onHover() {
+    if (_controlsVisible &&
+        DateTime.now().difference(_lastPokeAt).inMilliseconds < 250) {
       return;
     }
+    _poke();
+  }
+
+  void _maybeHide() {
+    if (!mounted || !_playing || _panel != null || _scrubbing) return;
     setState(() => _controlsVisible = false);
+  }
+
+  void _onBackgroundTap() {
+    if (_panel != null) {
+      setState(() => _panel = null);
+      _poke();
+    } else if (_controlsVisible && _playing) {
+      _hideTimer?.cancel();
+      setState(() => _controlsVisible = false);
+    } else {
+      _poke();
+    }
   }
 
   void _toggleFullscreen() {
@@ -542,15 +619,52 @@ class WebPlayerState extends State<MyWidget> {
   }
 
   // ---------------------------------------------------------------------------
-  // Subtitles
+  // Settings panel
 
-  Future<void> _toggleSubtitles() async {
+  /// Opens the panel on [view], or closes it if it's already showing that.
+  void _togglePanel(String view) {
     setState(() {
-      _subsOpen = !_subsOpen;
-      _serversOpen = false;
+      _panelHistory.clear();
+      if (_panel == view) {
+        _panel = null;
+      } else {
+        _panelDirection = 1;
+        _panel = view;
+      }
     });
     _poke();
-    if (!_subsOpen || _tracks != null || _subsLoading || !_hasTitle) return;
+    if (_panel == 'subtitles') _loadTracks();
+  }
+
+  void _goPanel(String view) {
+    setState(() {
+      final current = _panel;
+      if (current != null) _panelHistory.add(current);
+      _panelDirection = 1;
+      _panel = view;
+    });
+    if (view == 'subtitles') _loadTracks();
+  }
+
+  void _panelBack() {
+    setState(() {
+      _panelDirection = -1;
+      _panel = _panelHistory.isNotEmpty ? _panelHistory.removeLast() : 'main';
+    });
+    if (_panel == 'subtitles') _loadTracks();
+  }
+
+  void _closePanel() {
+    setState(() => _panel = null);
+    _poke();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Subtitles
+
+  /// Fetch this title's English subtitle list, once.
+  Future<void> _loadTracks() async {
+    if (_tracks != null || _subsLoading || !_hasTitle) return;
     setState(() {
       _subsLoading = true;
       _subsError = null;
@@ -577,36 +691,58 @@ class WebPlayerState extends State<MyWidget> {
       setState(() {
         _track = null;
         _cues = const [];
+        _subsError = null;
+        _panel = null;
       });
+      _poke();
       return;
     }
     setState(() {
       _track = track;
       _subsLoading = true;
       _subsError = null;
+      // Another file has its own timing.
+      _subDelay = 0;
     });
     try {
       final cues = await WebSubtitles.instance.cuesFor(track);
       if (!mounted || _track != track) return;
       setState(() {
         _cues = cues;
-        _subsOpen = false;
+        _panel = null;
       });
+      _poke();
     } catch (e) {
       if (!mounted) return;
       final quota = e.toString().contains('429');
+      // Each source has its own daily limit; the other may still work.
+      final otherSource = _tracks
+          ?.where((t) => t.source != track.source)
+          .firstOrNull
+          ?.sourceName;
       setState(() {
         _track = null;
         _cues = const [];
         _subsError =
-            quota
-                ? 'Daily subtitle limit reached. Try again tomorrow.'
-                : 'Couldn\'t download that subtitle. Try another.';
+            !quota
+                ? 'Couldn\'t download that subtitle. Try another.'
+                : otherSource != null
+                ? '${track.sourceName} has reached its daily limit. '
+                    'Try one from $otherSource.'
+                : 'Daily subtitle limit reached. Try again tomorrow.';
       });
     } finally {
       if (mounted) setState(() => _subsLoading = false);
     }
   }
+
+  void _nudgeSubDelay(int dir) =>
+      setState(() => _subDelay += _subDelayStep * dir);
+
+  /// Caption size for this window: the chosen size, scaled up on big
+  /// screens.
+  double _captionFontSize(Size screen) =>
+      _subSize.fontSize * (screen.shortestSide / 390).clamp(0.9, 1.5);
 
   // ---------------------------------------------------------------------------
   // Build
@@ -617,13 +753,7 @@ class WebPlayerState extends State<MyWidget> {
     if (url == null) {
       return const Scaffold(
         backgroundColor: Colors.black,
-        body: Center(
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: CircularProgressIndicator(color: _accent, strokeWidth: 2.5),
-          ),
-        ),
+        body: Center(child: _Spinner()),
       );
     }
     return Scaffold(
@@ -635,8 +765,9 @@ class WebPlayerState extends State<MyWidget> {
     );
   }
 
-  /// Provider's own player under a plain top bar (other sources, phones, or
-  /// ad shield off).
+  /// Provider's own player under a plain top bar (touch screens, where the
+  /// player can't be driven by keys). The frame keeps its place in the tree
+  /// in and out of full screen, so switching doesn't reload the video.
   Widget _buildPlain(BuildContext context, String url) {
     return Stack(
       fit: StackFit.expand,
@@ -644,7 +775,7 @@ class WebPlayerState extends State<MyWidget> {
         Column(
           children: [
             // Fullscreen is the whole app, so drop the bar; Esc brings it
-            // back. On iPhone only the player is left, plus the ✕ below.
+            // back. In the site's own full screen the buttons below stay.
             if (!_isFullscreen) _buildTopBar(context),
             Expanded(
               key: const ValueKey('player'),
@@ -659,19 +790,33 @@ class WebPlayerState extends State<MyWidget> {
         ),
         if (_pseudoFullscreen)
           Positioned(
-            top: 10,
-            left: 10,
-            child: TapCatcher(
-              child: Material(
-                color: Colors.black54,
-                shape: const CircleBorder(),
-                child: IconButton(
-                  tooltip: 'Exit full screen',
-                  icon: const Icon(
-                    Icons.fullscreen_exit_rounded,
-                    color: Colors.white,
-                  ),
-                  onPressed: _toggleFullscreen,
+            top: 0,
+            left: 0,
+            child: SafeArea(
+              bottom: false,
+              right: false,
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Leave the player in one tap, not two.
+                    TapCatcher(
+                      child: PlayerRoundButton(
+                        icon: Icons.arrow_back_rounded,
+                        tooltip: 'Back',
+                        onTap: () => Navigator.of(context).maybePop(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TapCatcher(
+                      child: PlayerRoundButton(
+                        icon: Icons.fullscreen_exit_rounded,
+                        tooltip: 'Exit full screen',
+                        onTap: _toggleFullscreen,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -680,29 +825,87 @@ class WebPlayerState extends State<MyWidget> {
     );
   }
 
+  Widget _buildTopBar(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: AppColors.bg,
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.07)),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  PlayerRoundButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: 'Back',
+                    onTap: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: _titleBlock(16)),
+                  if (_canFullscreen) ...[
+                    const SizedBox(width: 8),
+                    PlayerRoundButton(
+                      icon: Icons.fullscreen_rounded,
+                      tooltip: 'Full screen',
+                      onTap: _toggleFullscreen,
+                    ),
+                  ],
+                ],
+              ),
+              if (_multipleSources)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, left: 4),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final s in _webServers) ...[
+                          _SourcePill(
+                            label: s.name,
+                            selected: s == _server,
+                            onTap: () => _switchServer(s),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: Text(
+                            'Not playing? Try another source.',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.4),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCustom(String url) {
     final visible = _controlsVisible;
-    final cue = _cues.isEmpty ? null : cueAt(_cues, _now + _subOffset);
+    final screen = MediaQuery.sizeOf(context);
     return MouseRegion(
       cursor: visible ? MouseCursor.defer : SystemMouseCursors.none,
-      onHover: (_) => _poke(),
+      onHover: (_) => _onHover(),
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         // Clicks on the video (not on a control) toggle the controls.
-        onTap: () {
-          if (_subsOpen || _serversOpen) {
-            setState(() {
-              _subsOpen = false;
-              _serversOpen = false;
-            });
-            _poke();
-          } else if (_controlsVisible && _playing) {
-            _hideTimer?.cancel();
-            setState(() => _controlsVisible = false);
-          } else {
-            _poke();
-          }
-        },
+        onTap: _onBackgroundTap,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -718,451 +921,755 @@ class WebPlayerState extends State<MyWidget> {
                 color: const Color(0xF2000000),
                 child: Center(child: _buildStallCard()),
               ),
-            if (cue != null)
-              Positioned(
-                left: 24,
-                right: 24,
-                bottom: visible ? _barHeight + 12 : 48,
-                child: IgnorePointer(child: _SubtitleText(cue.text)),
+            _buildSubtitles(visible, screen),
+            // Play/pause, pressed with the keyboard, flashes in the middle.
+            Center(
+              child: IgnorePointer(
+                child: _PlayFlash(count: _playFlash, playing: _playing),
               ),
-            if (_keyHint != null)
-              Positioned(
-                left: 16,
-                bottom: _barHeight + 8,
-                child: IgnorePointer(child: _HintPill(_keyHint!)),
-              ),
-            IgnorePointer(
-              ignoring: !visible,
-              child: AnimatedOpacity(
-                opacity: visible ? 1 : 0,
-                duration: const Duration(milliseconds: 200),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _buildTopOverlay(),
-                    _buildBottomOverlay(),
-                    if (_subsOpen) _buildSubtitlePanel(),
-                    if (_serversOpen) _buildServerPanel(),
-                  ],
+            ),
+            Positioned(
+              left: 24,
+              // Just above the seek bar.
+              bottom: _bottomHeight - 32,
+              child: IgnorePointer(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  transitionBuilder:
+                      (child, a) => FadeTransition(
+                        opacity: a,
+                        child: SlideTransition(
+                          position: Tween(
+                            begin: const Offset(0, 0.3),
+                            end: Offset.zero,
+                          ).animate(a),
+                          child: child,
+                        ),
+                      ),
+                  child:
+                      _keyHint == null
+                          ? const SizedBox.shrink()
+                          : _HintPill(_keyHint!, key: ValueKey(_keyHint)),
                 ),
               ),
             ),
+            _buildControls(visible, screen),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Captions sit just above the controls while they show, and drop to the
+  /// bottom when they hide.
+  Widget _buildSubtitles(bool visible, Size screen) {
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      left: 0,
+      right: 0,
+      bottom: visible ? _bottomHeight + 8 : 48,
+      child: IgnorePointer(
+        child:
+            _cues.isEmpty
+                ? const SizedBox.shrink()
+                : RepaintBoundary(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _clock,
+                    builder: (context, now, _) {
+                      final cue = cueAt(_cues, now - _subDelay);
+                      if (cue == null) return const SizedBox.shrink();
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: screen.width * 0.8,
+                          ),
+                          child: SubtitleText(
+                            cue.text,
+                            fontSize: _captionFontSize(screen),
+                            background: _subBg,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+      ),
+    );
+  }
+
+  Widget _buildControls(bool visible, Size screen) {
+    const duration = Duration(milliseconds: 260);
+    const curve = Curves.easeOutCubic;
+    return Positioned.fill(
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: AnimatedOpacity(
+          opacity: visible ? 1 : 0,
+          duration: duration,
+          curve: curve,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: AnimatedSlide(
+                  offset: visible ? Offset.zero : const Offset(0, -0.15),
+                  duration: duration,
+                  curve: curve,
+                  child: _buildTopOverlay(),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: AnimatedSlide(
+                  offset: visible ? Offset.zero : const Offset(0, 0.15),
+                  duration: duration,
+                  curve: curve,
+                  child: _buildBottomOverlay(),
+                ),
+              ),
+              _buildPanel(screen),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildTopOverlay() {
-    return Positioned(
-      left: 0,
-      right: 0,
-      top: 0,
-      child: Container(
-        // Tall enough to cover the provider's own title, Sources button and
-        // Unmute pill.
-        padding: const EdgeInsets.fromLTRB(8, 10, 16, 90),
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: [0, 0.78, 1],
-            colors: [Color(0xFF000000), Color(0xF2000000), Color(0x00000000)],
+    return Container(
+      height: _topHeight,
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      alignment: Alignment.topLeft,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: [0, 0.62, 1],
+          colors: [Color(0xFF000000), Color(0xF2000000), Color(0x00000000)],
+        ),
+      ),
+      child: Row(
+        children: [
+          PlayerRoundButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: 'Back',
+            onTap: () => Navigator.of(context).maybePop(),
+          ),
+          const SizedBox(width: 14),
+          Expanded(child: _titleBlock(18)),
+          if (_multipleSources) ...[
+            for (final s in _webServers) ...[
+              _SourcePill(
+                label: s.name,
+                selected: s == _server,
+                onTap: () => _switchServer(s),
+              ),
+              const SizedBox(width: 6),
+            ],
+            const SizedBox(width: 6),
+          ],
+          PlayerRoundButton(
+            icon: Icons.settings_rounded,
+            tooltip: 'Settings',
+            onTap: () => _togglePanel('main'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomOverlay() {
+    return Container(
+      height: _bottomHeight,
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+      alignment: Alignment.bottomCenter,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          // Dark enough at the bottom to hide the provider's own control
+          // bar and loading text under ours.
+          stops: [0, 0.32, 0.6, 1],
+          colors: [
+            Color(0x00000000),
+            Color(0xE0000000),
+            Color(0xF7000000),
+            Color(0xFF000000),
+          ],
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Follows the clock only while the controls show; hidden, it
+          // isn't seen, so it needn't redraw four times a second.
+          RepaintBoundary(
+            child:
+                _controlsVisible
+                    ? ValueListenableBuilder<double>(
+                      valueListenable: _clock,
+                      builder: (context, now, _) => _seekRow(now),
+                    )
+                    : _seekRow(_clock.value),
+          ),
+          const SizedBox(height: 8),
+          _controlRow(),
+        ],
+      ),
+    );
+  }
+
+  Widget _seekRow(double now) {
+    final d = _duration;
+    const timeStyle = TextStyle(
+      color: Colors.white,
+      fontSize: 13.5,
+      fontWeight: FontWeight.w600,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    Duration dur(double s) => Duration(milliseconds: (s * 1000).round());
+    return Row(
+      children: [
+        Text(_formatTime(now), style: timeStyle),
+        const SizedBox(width: 14),
+        Expanded(
+          child: IgnorePointer(
+            ignoring: d == null,
+            child: PlayerSeekBar(
+              position: dur(now),
+              duration: d == null ? Duration.zero : dur(d),
+              formatTime: (p) => _formatTime(p.inMilliseconds / 1000),
+              onSeek: (p) => _seekTo(p.inMilliseconds / 1000),
+              onScrubStart: () {
+                _scrubbing = true;
+                _hideTimer?.cancel();
+              },
+              onScrubEnd: () {
+                _scrubbing = false;
+                _poke();
+              },
+            ),
           ),
         ),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: 'Back',
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
-              onPressed: () => Navigator.of(context).maybePop(),
+        const SizedBox(width: 14),
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _showRemaining = !_showRemaining),
+            child: Text(
+              d == null
+                  ? '--:--'
+                  : _showRemaining
+                  ? '−${_formatTime((d - now).clamp(0.0, d))}'
+                  : _formatTime(d),
+              style: timeStyle.copyWith(
+                color: Colors.white.withValues(alpha: 0.75),
+              ),
             ),
-            const SizedBox(width: 4),
-            Flexible(child: _titleText(17)),
-            const SizedBox(width: 16),
-            if (_hasTitle && _webServers.length > 1)
-              Flexible(
-                flex: 2,
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final s in _webServers) ...[
-                        _SourcePill(
-                          label: s.name,
-                          selected: s == _server,
-                          onTap: () => _switchServer(s),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                    ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _controlRow() {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 760;
+        return Row(
+          children: [
+            PlayerRoundButton(
+              icon: Icons.replay_10_rounded,
+              tooltip: 'Back 10 seconds',
+              onTap: () => _seekTo(_now - 10),
+            ),
+            const SizedBox(width: 10),
+            // Play/pause and sound can only be driven by the user's own
+            // keys (see the class comment), so these say which.
+            _KeyButton(
+              icon: _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              keyLabel: 'Space',
+              size: 52,
+              iconSize: 30,
+              onTap: () => _showKeyHint('Press Space to play or pause.'),
+            ),
+            const SizedBox(width: 10),
+            PlayerRoundButton(
+              icon: Icons.forward_10_rounded,
+              tooltip: 'Forward 10 seconds',
+              onTap: () => _seekTo(_now + 10),
+            ),
+            const SizedBox(width: 10),
+            _KeyButton(
+              icon: Icons.volume_up_rounded,
+              keyLabel: 'M',
+              onTap: () => _showKeyHint('Press M to turn sound on or off.'),
+            ),
+            const Spacer(),
+            if (!compact)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Text(
+                  'Space play/pause  ·  M sound  ·  ← → 10s',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.38),
+                    fontSize: 12,
                   ),
                 ),
               ),
+            PlayerQuickAction(
+              icon:
+                  _track != null
+                      ? Icons.closed_caption_rounded
+                      : Icons.closed_caption_off_outlined,
+              label: 'Subtitles',
+              active: _track != null,
+              compact: compact,
+              onTap: () => _togglePanel('subtitles'),
+            ),
+            if (_canFullscreen)
+              PlayerQuickAction(
+                icon:
+                    _isFullscreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                label: _isFullscreen ? 'Exit full screen' : 'Full screen',
+                compact: compact,
+                onTap: _toggleFullscreen,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings panel
+
+  Widget _buildPanel(Size screen) {
+    final view = _panel;
+    // Between the top bar's buttons and the bottom controls.
+    final maxHeight = (screen.height - _bottomHeight - 96).clamp(180.0, 560.0);
+    return Positioned(
+      right: 20,
+      bottom: _bottomHeight - 28,
+      width: 380,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder:
+            (child, a) => FadeTransition(
+              opacity: a,
+              child: ScaleTransition(
+                alignment: Alignment.bottomRight,
+                scale: Tween(begin: 0.94, end: 1.0).animate(a),
+                child: child,
+              ),
+            ),
+        child:
+            view == null
+                ? const SizedBox.shrink(key: ValueKey('closed'))
+                : _panelCard(view, maxHeight),
+      ),
+    );
+  }
+
+  Widget _panelCard(String view, double maxHeight) {
+    final (String title, Widget body) = switch (view) {
+      'subtitles' => ('Subtitles', _subtitlesView()),
+      'style' => ('Subtitle style', _styleView()),
+      'source' => ('Source', _sourceView()),
+      _ => ('Settings', _mainView()),
+    };
+    final isMain = view == 'main';
+    return GestureDetector(
+      key: const ValueKey('open'),
+      // Clicks on the panel's background mustn't reach the video behind,
+      // where they'd hide the controls.
+      behavior: HitTestBehavior.opaque,
+      onTap: () {},
+      child: Container(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        decoration: BoxDecoration(
+          color: const Color(0xFF141418),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+          boxShadow: const [
+            BoxShadow(color: Color(0x99000000), blurRadius: 32),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 10, 12, 4),
+              child: Row(
+                children: [
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    transitionBuilder:
+                        (child, a) => FadeTransition(
+                          opacity: a,
+                          child: SizeTransition(
+                            sizeFactor: a,
+                            axis: Axis.horizontal,
+                            child: child,
+                          ),
+                        ),
+                    child:
+                        isMain
+                            ? const SizedBox(width: 12, key: ValueKey(0))
+                            : IconButton(
+                              key: const ValueKey(1),
+                              icon: const Icon(
+                                Icons.arrow_back_rounded,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                              tooltip: 'Back',
+                              onPressed: _panelBack,
+                            ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                  ),
+                  PlayerRoundButton(
+                    icon: Icons.close_rounded,
+                    size: 34,
+                    iconSize: 18,
+                    tooltip: 'Close',
+                    onTap: _closePanel,
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 240),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder:
+                      (cur, prev) => Stack(
+                        alignment: Alignment.topCenter,
+                        children: [...prev, if (cur != null) cur],
+                      ),
+                  transitionBuilder: (child, a) {
+                    final incoming = child.key == ValueKey(view);
+                    final dx = 0.08 * _panelDirection * (incoming ? 1 : -1);
+                    return FadeTransition(
+                      opacity: a,
+                      child: SlideTransition(
+                        position: Tween(
+                          begin: Offset(dx, 0),
+                          end: Offset.zero,
+                        ).animate(a),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: SingleChildScrollView(
+                    key: ValueKey(view),
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: body,
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBottomOverlay() {
-    final duration = _duration;
-    final now = _scrubTo ?? _now;
-    final wide = MediaQuery.of(context).size.width >= 900;
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: _barHeight + 40,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: [0, 0.4, 1],
-            colors: [Color(0x00000000), Color(0xD9000000), Color(0xF2000000)],
-          ),
+  Widget _mainView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayerSheetGroup(
+          children: [
+            PlayerSheetRow(
+              icon: Icons.subtitles_rounded,
+              label: 'Subtitles',
+              value: _track == null ? 'Off' : 'On',
+              nav: true,
+              onTap: () => _goPanel('subtitles'),
+            ),
+            PlayerSheetRow(
+              icon: Icons.text_fields_rounded,
+              label: 'Subtitle style',
+              value: '${_subSize.short} · ${_subBg.label}',
+              nav: true,
+              onTap: () => _goPanel('style'),
+            ),
+            if (_multipleSources)
+              PlayerSheetRow(
+                icon: Icons.dns_rounded,
+                label: 'Source',
+                value: _server?.name,
+                nav: true,
+                onTap: () => _goPanel('source'),
+              ),
+          ],
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
+        PlayerSheetGroup(
+          children: [
+            PlayerSheetRow(
+              icon: Icons.refresh_rounded,
+              label: 'Reload video',
+              description: 'If it froze or won\'t start',
+              onTap: _reload,
+            ),
+          ],
+        ),
+        const PlayerSheetLabel('Keyboard'),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(30, 4, 24, 4),
+          child: Wrap(
+            spacing: 18,
+            runSpacing: 10,
             children: [
-              SizedBox(
-                height: 28,
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 3.5,
-                    activeTrackColor: _accent,
-                    inactiveTrackColor: Colors.white24,
-                    thumbColor: _accent,
-                    overlayShape: SliderComponentShape.noOverlay,
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 6.5,
-                    ),
-                  ),
-                  child: Slider(
-                    min: 0,
-                    max: duration ?? 1,
-                    value: duration == null ? 0 : now.clamp(0, duration),
-                    onChanged:
-                        duration == null
-                            ? null
-                            : (v) {
-                              setState(() => _scrubTo = v);
-                              _poke();
-                            },
-                    onChangeEnd:
-                        duration == null
-                            ? null
-                            : (v) {
-                              setState(() => _scrubTo = null);
-                              _seekTo(v);
-                            },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 44,
-                child: Row(
-                  children: [
-                    _ControlButton(
-                      icon: Icons.replay_10_rounded,
-                      tooltip: 'Back 10 seconds',
-                      onTap: () => _seekTo(_now - 10),
-                    ),
-                    // Play/pause and sound can only be driven by the user's
-                    // own keys (see the class comment), so these say which.
-                    _ControlButton(
-                      icon:
-                          _playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                      size: 34,
-                      keyLabel: 'Space',
-                      onTap:
-                          () => _showKeyHint('Press Space to play or pause.'),
-                    ),
-                    _ControlButton(
-                      icon: Icons.forward_10_rounded,
-                      tooltip: 'Forward 10 seconds',
-                      onTap: () => _seekTo(_now + 10),
-                    ),
-                    _ControlButton(
-                      icon: Icons.volume_up_rounded,
-                      keyLabel: 'M',
-                      onTap:
-                          () =>
-                              _showKeyHint('Press M to turn sound on or off.'),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      '${_formatTime(now)} / '
-                      '${duration == null ? '--:--' : _formatTime(duration)}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    const Spacer(),
-                    if (wide)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 12),
-                        child: Text(
-                          'Space play/pause  ·  M sound  ·  ← → 10s',
-                          style: TextStyle(color: Colors.white38, fontSize: 12),
-                        ),
-                      ),
-                    if (_webServers.length > 1)
-                      _ControlButton(
-                        icon: Icons.dns_rounded,
-                        tooltip: 'Server',
-                        highlighted: _serversOpen,
-                        onTap: () {
-                          setState(() {
-                            _serversOpen = !_serversOpen;
-                            _subsOpen = false;
-                          });
-                          _poke();
-                        },
-                      ),
-                    _ControlButton(
-                      icon:
-                          _track != null
-                              ? Icons.closed_caption_rounded
-                              : Icons.closed_caption_off_outlined,
-                      tooltip: 'Subtitles',
-                      highlighted: _track != null,
-                      onTap: _toggleSubtitles,
-                    ),
-                    if (_canFullscreen)
-                      _ControlButton(
-                        icon:
-                            _isFullscreen
-                                ? Icons.fullscreen_exit_rounded
-                                : Icons.fullscreen_rounded,
-                        tooltip:
-                            _isFullscreen ? 'Exit fullscreen' : 'Fullscreen',
-                        onTap: _toggleFullscreen,
-                      ),
-                  ],
-                ),
-              ),
+              _Shortcut(keys: ['Space'], label: 'Play / pause'),
+              _Shortcut(keys: ['M'], label: 'Sound'),
+              _Shortcut(keys: ['←', '→'], label: '10 seconds'),
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 
-  Widget _buildServerPanel() {
-    return Positioned(
-      right: 16,
-      bottom: _barHeight + 8,
-      width: 340,
-      child: Material(
-        color: const Color(0xF21F1E26),
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
-                child: Text(
-                  'Server',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              for (final s in _webServers)
-                _TrackTile(
-                  title: s.name,
-                  subtitle: 'Ad-free controls',
-                  selected: s == _server,
-                  onTap: () => _switchServer(s),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSubtitlePanel() {
+  Widget _subtitlesView() {
     final tracks = _tracks;
-    const muted = TextStyle(color: Colors.white54, fontSize: 12.5);
-    return Positioned(
-      right: 16,
-      bottom: _barHeight + 8,
-      width: 340,
-      child: Material(
-        color: const Color(0xF21F1E26),
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 360),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Subtitles · English',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    if (_track != null) ...[
-                      _OffsetButton(
-                        label: '−0.5s',
-                        onTap: () => setState(() => _subOffset -= 0.5),
-                      ),
-                      SizedBox(
-                        width: 44,
-                        child: Text(
-                          '${_subOffset >= 0 ? '+' : ''}'
-                          '${_subOffset.toStringAsFixed(1)}s',
-                          textAlign: TextAlign.center,
-                          style: muted,
-                        ),
-                      ),
-                      _OffsetButton(
-                        label: '+0.5s',
-                        onTap: () => setState(() => _subOffset += 0.5),
-                      ),
-                    ],
-                  ],
-                ),
+    final muted = TextStyle(
+      color: Colors.white.withValues(alpha: 0.5),
+      fontSize: 13,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayerSheetGroup(
+          children: [
+            if (_track != null)
+              _SyncRow(
+                delay: _subDelay,
+                onNudge: _nudgeSubDelay,
+                onReset: () => setState(() => _subDelay = 0),
               ),
-              if (_subsError != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            PlayerSheetRow(
+              icon: Icons.text_fields_rounded,
+              label: 'Style',
+              value: '${_subSize.short} · ${_subBg.label}',
+              nav: true,
+              onTap: () => _goPanel('style'),
+            ),
+          ],
+        ),
+        const PlayerSheetLabel('English'),
+        if (_subsError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(30, 0, 18, 4),
+            child: Row(
+              children: [
+                Expanded(
                   child: Text(
                     _subsError!,
                     style: const TextStyle(
                       color: Color(0xFFFF8A80),
-                      fontSize: 12.5,
+                      fontSize: 13,
                     ),
                   ),
                 ),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 8),
+                // The list failed to load (not one file): offer a retry.
+                if (_tracks == null && !_subsLoading)
+                  TextButton(
+                    onPressed: _loadTracks,
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
+                    child: const Text('Try again'),
+                  ),
+              ],
+            ),
+          ),
+        PlayerSheetGroup(
+          children: [
+            PlayerSheetRow(
+              icon: Icons.subtitles_off_rounded,
+              label: 'Off',
+              selected: _track == null,
+              onTap: () => _pickTrack(null),
+            ),
+            if (_subsLoading && tracks == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Row(
                   children: [
-                    _TrackTile(
-                      title: 'Off',
-                      selected: _track == null,
-                      onTap: () => _pickTrack(null),
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white54,
+                      ),
                     ),
-                    if (_subsLoading && tracks == null)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Center(
-                          child: SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                              color: _accent,
-                              strokeWidth: 2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (tracks != null && tracks.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        child: Text(
-                          'No subtitles found for this title.',
-                          style: muted,
-                        ),
-                      ),
-                    for (final t in tracks ?? const <WebSubtitleTrack>[])
-                      _TrackTile(
-                        title: t.release,
-                        subtitle:
-                            '${t.downloads} downloads'
-                            '${t.hearingImpaired ? ' · SDH' : ''}',
-                        selected: _track?.fileId == t.fileId,
-                        loading: _subsLoading && _track?.fileId == t.fileId,
-                        onTap: () => _pickTrack(t),
-                      ),
+                    const SizedBox(width: 10),
+                    Text('Searching for subtitles…', style: muted),
                   ],
                 ),
               ),
-            ],
-          ),
+            if (tracks != null && tracks.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Text('No subtitles found for this title.', style: muted),
+              ),
+            for (final t in tracks ?? const <WebSubtitleTrack>[])
+              PlayerSheetRow(
+                icon: Icons.subtitles_rounded,
+                label: t.release,
+                description: [
+                  t.sourceName,
+                  if (t.downloads > 0) '${_formatCount(t.downloads)} downloads',
+                  if (t.hearingImpaired) 'SDH',
+                ].join(' · '),
+                value: _subsLoading && _track?.id == t.id ? 'Loading…' : null,
+                selected: _track?.id == t.id,
+                onTap: () => _pickTrack(t),
+              ),
+          ],
         ),
-      ),
+      ],
+    );
+  }
+
+  Widget _styleView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SubtitleStylePreview(
+          size: _subSize,
+          background: _subBg,
+          backdropPath: widget.backdropPath,
+          height: 120,
+        ),
+        const PlayerSheetLabel('Size'),
+        PlayerSegmented<SubtitleSize>(
+          values: SubtitleSize.values,
+          selected: _subSize,
+          label: (s) => s.short,
+          onChanged: (s) => _setSubStyle(size: s),
+        ),
+        const PlayerSheetLabel('Background'),
+        PlayerSegmented<SubtitleBackground>(
+          values: SubtitleBackground.values,
+          selected: _subBg,
+          label: (b) => b.label,
+          onChanged: (b) => _setSubStyle(bg: b),
+        ),
+      ],
+    );
+  }
+
+  Widget _sourceView() {
+    return PlayerSheetGroup(
+      children: [
+        for (final s in _webServers)
+          PlayerSheetRow(
+            icon: Icons.dns_rounded,
+            label: s.name,
+            selected: s == _server,
+            onTap: () => _switchServer(s),
+          ),
+      ],
     );
   }
 
   Widget _buildStallCard() {
     return Container(
       width: 420,
-      padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
+      padding: const EdgeInsets.fromLTRB(28, 26, 28, 24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1F1E26),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24)],
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 32)],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: AppColors.accent.withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.error_outline_rounded,
+              color: AppColors.accentBright,
+              size: 28,
+            ),
+          ),
+          const SizedBox(height: 14),
           Text(
             '${_server?.name ?? 'This source'} isn\'t playing this title',
             textAlign: TextAlign.center,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'It may be unavailable right now. Try again or switch source.',
+          Text(
+            _webServers.length > 1
+                ? 'It may be unavailable right now. Try again or switch source.'
+                : 'It may be unavailable right now. Try again in a moment.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white60, fontSize: 13),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.6),
+              fontSize: 13.5,
+              height: 1.4,
+            ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 20),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white24),
+              // With a single source, "Next source" would reload the same
+              // one; Try again is the only action then.
+              if (_webServers.length > 1) ...[
+                _PillButton(label: 'Try again', onTap: _reload),
+                const SizedBox(width: 12),
+                _PillButton(
+                  label: 'Next source',
+                  primary: true,
+                  onTap: _nextSource,
                 ),
-                onPressed: _reload,
-                child: const Text('Try again'),
-              ),
-              const SizedBox(width: 12),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _accent,
-                  foregroundColor: Colors.white,
+              ] else
+                _PillButton(
+                  label: 'Try again',
+                  icon: Icons.refresh_rounded,
+                  primary: true,
+                  onTap: _reload,
                 ),
-                onPressed: _nextSource,
-                child: const Text('Next source'),
-              ),
             ],
           ),
         ],
@@ -1170,99 +1677,43 @@ class WebPlayerState extends State<MyWidget> {
     );
   }
 
-  Widget _titleText(double fontSize) {
-    final episodeLabel =
+  /// Title, with the season and episode under it for shows.
+  Widget _titleBlock(double fontSize) {
+    final episode =
         widget.mediaType == 'tv' && widget.seasonNumber != null
-            ? 'S${widget.seasonNumber} · E${widget.episodeNumber}'
+            ? 'Season ${widget.seasonNumber} · Episode ${widget.episodeNumber}'
             : null;
-    return Text(
-      [
-        if (widget.title != null) widget.title!,
-        if (episodeLabel != null) episodeLabel,
-      ].join('  ·  '),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: Colors.white,
-        fontSize: fontSize,
-        fontWeight: FontWeight.w700,
-      ),
-    );
-  }
-
-  Widget _buildTopBar(BuildContext context) {
-    final showSources = _hasTitle && _webServers.length > 1;
-    const hint = TextStyle(color: Colors.white38, fontSize: 12);
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFF18181A),
-      padding: const EdgeInsets.fromLTRB(4, 6, 12, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 4,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: 'Back',
-                    icon: const Icon(Icons.arrow_back, color: Colors.white),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 360),
-                    child: _titleText(15),
-                  ),
-                ],
-              ),
-              if (showSources)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.only(left: 12, right: 8),
-                        child: Text(
-                          'Source',
-                          style: TextStyle(
-                            color: Colors.white54,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ),
-                      for (final s in _webServers) ...[
-                        _SourcePill(
-                          label: s.name,
-                          selected: s == _server,
-                          onTap: () => _switchServer(s),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      const Padding(
-                        padding: EdgeInsets.only(left: 6),
-                        child: Text(
-                          'Not playing? Try another source.',
-                          style: hint,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          if (_canFullscreen)
-            IconButton(
-              tooltip: 'Fullscreen',
-              icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
-              onPressed: _toggleFullscreen,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.title != null)
+          Text(
+            widget.title!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: fontSize,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
             ),
-        ],
-      ),
+          ),
+        if (episode != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              episode,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.6),
+                fontSize: fontSize - 4,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1275,54 +1726,60 @@ String _formatTime(double seconds) {
   return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$sec' : '$m:$sec';
 }
 
-class _ControlButton extends StatelessWidget {
-  const _ControlButton({
-    required this.icon,
-    this.onTap,
-    this.tooltip,
-    this.size = 28,
-    this.highlighted = false,
-    this.keyLabel,
-  });
+/// 1234 → "1.2k".
+String _formatCount(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}k';
+  return '$n';
+}
 
-  final IconData icon;
-  final VoidCallback? onTap;
-  final String? tooltip;
-  final double size;
-  final bool highlighted;
-
-  /// The keyboard key that does this, shown as a small key cap.
-  final String? keyLabel;
+class _Spinner extends StatelessWidget {
+  const _Spinner();
 
   @override
   Widget build(BuildContext context) {
-    final iconWidget = Icon(
-      icon,
-      size: size,
-      color: highlighted ? _accent : Colors.white,
-    );
-    final button = Material(
-      color: Colors.transparent,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: SizedBox(
-            height: 44,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(width: 34, child: Center(child: iconWidget)),
-                if (keyLabel != null) _KeyCap(keyLabel!),
-              ],
-            ),
-          ),
-        ),
+    return const SizedBox(
+      width: 32,
+      height: 32,
+      child: CircularProgressIndicator(
+        color: AppColors.accent,
+        strokeWidth: 2.5,
       ),
     );
-    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
+  }
+}
+
+/// A round control with the keyboard key that does it beside it.
+class _KeyButton extends StatelessWidget {
+  const _KeyButton({
+    required this.icon,
+    required this.keyLabel,
+    required this.onTap,
+    this.size = 44,
+    this.iconSize = 22,
+  });
+
+  final IconData icon;
+  final String keyLabel;
+  final VoidCallback onTap;
+  final double size;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PlayerRoundButton(
+          icon: icon,
+          size: size,
+          iconSize: iconSize,
+          onTap: onTap,
+        ),
+        const SizedBox(width: 6),
+        _KeyCap(keyLabel),
+      ],
+    );
   }
 }
 
@@ -1334,17 +1791,17 @@ class _KeyCap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(left: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: Colors.white38),
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
       ),
       child: Text(
         label,
         style: const TextStyle(
           color: Colors.white70,
-          fontSize: 10.5,
+          fontSize: 11,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -1352,35 +1809,166 @@ class _KeyCap extends StatelessWidget {
   }
 }
 
+/// A keyboard shortcut in the settings panel: key caps, then what it does.
+class _Shortcut extends StatelessWidget {
+  const _Shortcut({required this.keys, required this.label});
+
+  final List<String> keys;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final k in keys) ...[_KeyCap(k), const SizedBox(width: 4)],
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.6),
+            fontSize: 12.5,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Subtitle timing, in the subtitles panel: earlier / later in 0.25s steps.
+class _SyncRow extends StatelessWidget {
+  const _SyncRow({
+    required this.delay,
+    required this.onNudge,
+    required this.onReset,
+  });
+
+  final double delay;
+  final ValueChanged<int> onNudge;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint =
+        delay == 0
+            ? 'Match them to the speech'
+            : delay > 0
+            ? 'Subtitles later'
+            : 'Subtitles earlier';
+    final value =
+        delay == 0
+            ? '0.00s'
+            : '${delay > 0 ? '+' : '−'}${delay.abs().toStringAsFixed(2)}s';
+    Widget step(IconData icon, int dir, String tooltip) => Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.1),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () => onNudge(dir),
+          child: SizedBox(
+            width: 32,
+            height: 32,
+            child: Icon(icon, color: Colors.white, size: 18),
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.07),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              Icons.av_timer_rounded,
+              size: 18,
+              color: Colors.white70,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Sync',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  hint,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.5),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          step(Icons.remove_rounded, -1, 'Earlier'),
+          SizedBox(
+            width: 62,
+            child: Text(
+              value,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          step(Icons.add_rounded, 1, 'Later'),
+          IconButton(
+            tooltip: 'Reset sync',
+            onPressed: delay == 0 ? null : onReset,
+            icon: Icon(
+              Icons.restart_alt_rounded,
+              size: 20,
+              color:
+                  delay == 0
+                      ? Colors.white.withValues(alpha: 0.2)
+                      : Colors.white70,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A short instruction shown above the control bar.
 class _HintPill extends StatelessWidget {
-  const _HintPill(this.text);
+  const _HintPill(this.text, {super.key});
 
   final String text;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-      decoration: BoxDecoration(
-        color: const Color(0xF21F1E26),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0x59F7BB0D)),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: playerHud(radius: 14, alpha: 0.78),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            Icons.keyboard_rounded,
-            color: Color(0xFFF7BB0D),
-            size: 18,
-          ),
+          const Icon(Icons.keyboard_rounded, color: AppColors.gold, size: 18),
           const SizedBox(width: 10),
           Text(
             text,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -1390,128 +1978,95 @@ class _HintPill extends StatelessWidget {
   }
 }
 
-class _SubtitleText extends StatelessWidget {
-  const _SubtitleText(this.text);
+/// The play or pause icon, flashed in the middle when playback starts or
+/// stops (the user's Space key does that, out of our sight).
+class _PlayFlash extends StatelessWidget {
+  const _PlayFlash({required this.count, required this.playing});
 
-  final String text;
+  final int count;
+  final bool playing;
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    return Center(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: (width / 48).clamp(16, 30),
-            fontWeight: FontWeight.w600,
-            height: 1.3,
+    if (count == 0) return const SizedBox.shrink();
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(count),
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeOut,
+      builder:
+          (context, t, child) => Opacity(
+            opacity: (1 - t).clamp(0.0, 1.0),
+            child: Transform.scale(scale: 0.85 + 0.3 * t, child: child),
           ),
+      child: Container(
+        width: 84,
+        height: 84,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.5),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          playing ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          color: Colors.white,
+          size: 46,
         ),
       ),
     );
   }
 }
 
-class _TrackTile extends StatelessWidget {
-  const _TrackTile({
-    required this.title,
-    required this.selected,
+class _PillButton extends StatelessWidget {
+  const _PillButton({
+    required this.label,
     required this.onTap,
-    this.subtitle,
-    this.loading = false,
+    this.icon,
+    this.primary = false,
   });
 
-  final String title;
-  final String? subtitle;
-  final bool selected;
-  final bool loading;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 22,
-              child:
-                  loading
-                      ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          color: _accent,
-                          strokeWidth: 2,
-                        ),
-                      )
-                      : selected
-                      ? const Icon(
-                        Icons.check_rounded,
-                        color: _accent,
-                        size: 18,
-                      )
-                      : null,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: selected ? Colors.white : Colors.white70,
-                      fontSize: 13.5,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                  ),
-                  if (subtitle != null)
-                    Text(
-                      subtitle!,
-                      style: const TextStyle(
-                        color: Colors.white38,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _OffsetButton extends StatelessWidget {
-  const _OffsetButton({required this.label, required this.onTap});
-
   final String label;
+  final IconData? icon;
+  final bool primary;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Text(
-          label,
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
+    return Material(
+      color: Colors.transparent,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: primary ? AppColors.accentGradient : null,
+          color: primary ? null : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(100),
+          border:
+              primary
+                  ? null
+                  : Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -1,6 +1,13 @@
 import 'package:app_web_ui/services/page_transitions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+
+/// The app font. iOS keeps the system font (San Francisco). Everywhere else
+/// it's Inter, bundled in assets/fonts/inter (weights 400–800, see
+/// pubspec.yaml), which is close to San Francisco, so the apps look alike
+/// and the font works offline from the first launch.
+String? get appFontFamily =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS ? null : 'Inter';
 
 /// Single source of truth for Reelix colours. Pages used to hardcode these
 /// hex values inline; new UI should read from here.
@@ -70,6 +77,7 @@ ThemeData buildAppTheme() {
 
   final base = ThemeData(
     useMaterial3: true,
+    fontFamily: appFontFamily,
     brightness: Brightness.dark,
     colorScheme: scheme,
     scaffoldBackgroundColor: AppColors.bg,
@@ -131,9 +139,10 @@ ThemeData buildAppTheme() {
     ),
   );
 
-  final textTheme = GoogleFonts.manropeTextTheme(
-    base.textTheme,
-  ).apply(bodyColor: Colors.white, displayColor: Colors.white);
+  final textTheme = base.textTheme.apply(
+    bodyColor: Colors.white,
+    displayColor: Colors.white,
+  );
 
   return base.copyWith(
     textTheme: textTheme,

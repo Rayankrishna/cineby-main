@@ -8,7 +8,10 @@ import 'package:app_web_ui/services/server_vote_service.dart';
 import 'package:app_web_ui/services/stream_servers.dart';
 import 'package:app_web_ui/services/browser_headers.dart';
 import 'package:app_web_ui/services/local_hls_server.dart';
+import 'package:app_web_ui/services/pages/player_ui.dart';
 import 'package:app_web_ui/services/subtitle_service.dart';
+import 'package:app_web_ui/shared/app_theme.dart';
+import 'package:app_web_ui/shared/glass.dart' show SheetHandle;
 import 'package:app_web_ui/shared/squeeze_button.dart';
 import 'package:app_web_ui/stores/history_store.dart';
 import 'package:bot_toast/bot_toast.dart';
@@ -26,30 +29,53 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 /// Video size (or the quick toggle in the top bar) and remembered across
 /// videos.
 enum _VideoFit {
-  fit('Fit to screen',
-      'Whole picture visible. Black bars where the shapes differ.',
-      Icons.fit_screen_rounded),
-  fill('Expand to fill',
-      'Zooms in until there are no black bars. Crops the edges.',
-      Icons.zoom_out_map_rounded),
-  stretch('Stretch', 'Fills the screen exactly. May distort the picture.',
-      Icons.open_in_full_rounded),
-  original('Original size', 'Native video resolution, no scaling.',
-      Icons.crop_original_rounded);
+  fit(
+    'Fit to screen',
+    'Whole picture visible. Black bars where the shapes differ.',
+    Icons.fit_screen_rounded,
+  ),
+  fill(
+    'Expand to fill',
+    'Zooms in until there are no black bars. Crops the edges.',
+    Icons.zoom_out_map_rounded,
+  ),
+  stretch(
+    'Stretch',
+    'Fills the screen exactly. May distort the picture.',
+    Icons.open_in_full_rounded,
+  ),
+  original(
+    'Original size',
+    'Native video resolution, no scaling.',
+    Icons.crop_original_rounded,
+  );
 
   const _VideoFit(this.label, this.description, this.icon);
   final String label;
   final String description;
   final IconData icon;
+
+  /// Fits under its icon in the quick-action row.
+  String get short => switch (this) {
+    fit => 'Fit',
+    fill => 'Fill',
+    stretch => 'Stretch',
+    original => 'Original',
+  };
 }
+
+const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+String _speedLabel(double s) =>
+    '${s.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}×';
 
 class NativePlayerPage extends StatefulWidget {
   final String videoUrl;
   final Map<String, String> httpHeaders;
   final String? subtitleUrl;
   final List<String> subtitleUrls; // all captured subtitle URLs
-  final String? sourceUrl;          // embed URL used by the webview
-  final String? imdbId;             // for YIFY subtitle lookup
+  final String? sourceUrl; // embed URL used by the webview
+  final String? imdbId; // for YIFY subtitle lookup
   final String? title;
   final int? tmdbId;
   final String? mediaType;
@@ -58,6 +84,7 @@ class NativePlayerPage extends StatefulWidget {
   final int initialProgressSeconds;
   final String? posterPath;
   final String? backdropPath;
+
   /// When set, playback reads from a local file instead of fetching via
   /// network — used by the Downloads page to play offline copies.
   /// For MP4 files: VideoPlayerController.file. For local HLS (.m3u8 with
@@ -132,7 +159,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   // Visual feedback for double-tap seek (-10s / +10s).
   Timer? _seekIndicatorTimer;
   int _seekIndicator = 0; // -1 = left arrow, 1 = right arrow, 0 = hidden
-  int _seekCount = 0;     // increments each seek so the animation re-fires
+  int _seekCount = 0; // increments each seek so the animation re-fires
 
   // How the frame is sized against the screen. The saved choice loads
   // asynchronously in initState; [_userPickedFit] stops that load from
@@ -169,12 +196,77 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
 
   static const Duration _seekStep = Duration(seconds: 10);
 
+  // Playback speed. Kept for the rest of the app session, so the next
+  // episode plays at the same speed; re-applied to every new controller.
+  static double _sessionSpeed = 1.0;
+  double _speed = _sessionSpeed;
+  // Press-and-hold on the video plays at 2× until released.
+  bool _holdingFast = false;
+
+  // Subtitle look, remembered across videos.
+  SubtitleSize _subSize = SubtitleSize.medium;
+  SubtitleBackground _subBg = SubtitleBackground.box;
+
+  // Right-hand time label: remaining (−12:34) or total duration.
+  bool _showRemaining = true;
+
+  void _setSpeed(double s) {
+    _sessionSpeed = s;
+    setState(() => _speed = s);
+    if (!_holdingFast) _controller?.setPlaybackSpeed(s);
+    _refreshSheet();
+  }
+
+  void _startHoldFast() {
+    final c = _controller;
+    if (c == null || !c.value.isPlaying || _speed >= 2) return;
+    HapticFeedback.selectionClick();
+    _hideTimer?.cancel();
+    setState(() {
+      _holdingFast = true;
+      _controlsVisible = false;
+    });
+    c.setPlaybackSpeed(2);
+  }
+
+  void _endHoldFast() {
+    if (!_holdingFast) return;
+    setState(() => _holdingFast = false);
+    _controller?.setPlaybackSpeed(_speed);
+  }
+
+  Future<void> _loadSubStyle() async {
+    final (size, bg) = await SubtitleStylePrefs.load();
+    if (!mounted) return;
+    setState(() {
+      if (size != null) _subSize = size;
+      if (bg != null) _subBg = bg;
+    });
+  }
+
+  void _setSubStyle({SubtitleSize? size, SubtitleBackground? bg}) {
+    setState(() {
+      if (size != null) _subSize = size;
+      if (bg != null) _subBg = bg;
+    });
+    _refreshSheet();
+    SubtitleStylePrefs.save(size: size, bg: bg);
+  }
+
+  /// Caption font size for this screen: the chosen size, scaled up on
+  /// tablets and large phones.
+  double _captionFontSize(BuildContext context) {
+    final k = (MediaQuery.sizeOf(context).shortestSide / 390).clamp(0.9, 1.6);
+    return _subSize.fontSize * k;
+  }
+
   Future<void> _onVerticalDragStart(String kind) async {
     double start;
     try {
-      start = kind == 'brightness'
-          ? await ScreenBrightness().application
-          : await VolumeController.instance.getVolume();
+      start =
+          kind == 'brightness'
+              ? await ScreenBrightness().application
+              : await VolumeController.instance.getVolume();
     } catch (_) {
       start = 0.5;
     }
@@ -218,9 +310,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     final c = _controller;
     if (c == null || !c.value.isInitialized) return;
     final target = c.value.position + delta;
-    final clamped = target < Duration.zero
-        ? Duration.zero
-        : (target > c.value.duration ? c.value.duration : target);
+    final clamped =
+        target < Duration.zero
+            ? Duration.zero
+            : (target > c.value.duration ? c.value.duration : target);
     c.seekTo(clamped);
     setState(() {
       _seekIndicator = delta.isNegative ? -1 : 1;
@@ -299,7 +392,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     _resumeSeconds = widget.initialProgressSeconds;
     _activeSubtitleUrl = widget.subtitleUrl;
     _activeSubLabel =
-        widget.subtitleUrl != null ? _subtitleLabel(widget.subtitleUrl!) : 'Off';
+        widget.subtitleUrl != null
+            ? _subtitleLabel(widget.subtitleUrl!)
+            : 'Off';
     // Suppress the OS volume HUD — our own drag overlay shows the level.
     VolumeController.instance.showSystemUI = false;
     WakelockPlus.enable();
@@ -315,6 +410,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       overlays: const [],
     );
     _loadSavedVideoFit();
+    _loadSubStyle();
     _lifecycle = AppLifecycleListener(onStateChange: _onLifecycleChange);
     // Subtitles load alongside the video (not after it) so the Subtitles
     // menu is already usable while the player is still loading.
@@ -326,7 +422,8 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   void _onLifecycleChange(AppLifecycleState state) {
     // Inactive (Control Center, the app switcher, a call banner) still has
     // the app on screen; only hidden/paused count as away.
-    final fg = state == AppLifecycleState.resumed ||
+    final fg =
+        state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
     if (fg == _inForeground) return;
     _inForeground = fg;
@@ -453,7 +550,16 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       return;
     }
     _autoSubDone = true;
-    _setTrack(_subTracks.first, userInitiated: false);
+    _autoPickSub();
+  }
+
+  /// Load the best track; if its file won't download (its source has used
+  /// up today's requests, say), try the next couple.
+  Future<void> _autoPickSub() async {
+    for (final t in _subTracks.take(3)) {
+      if (await _setTrack(t, userInitiated: false)) return;
+      if (!mounted || _userPickedSub) return;
+    }
   }
 
   void _refreshSheet() => _sheetSetState?.call(() {});
@@ -492,23 +598,38 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
 
   String _subtitleLabel(String url) {
     final uri = Uri.tryParse(url);
-    final filename = (uri?.pathSegments.isNotEmpty ?? false)
-        ? uri!.pathSegments.last
-        : url;
-    final m = RegExp(r'[._-]([a-z]{2,3})(?:[._-]|\.(?:vtt|srt)$)',
-            caseSensitive: false)
-        .firstMatch(filename);
+    final filename =
+        (uri?.pathSegments.isNotEmpty ?? false) ? uri!.pathSegments.last : url;
+    final m = RegExp(
+      r'[._-]([a-z]{2,3})(?:[._-]|\.(?:vtt|srt)$)',
+      caseSensitive: false,
+    ).firstMatch(filename);
     if (m != null) return _langName(m.group(1)!);
     return filename.length > 30 ? '${filename.substring(0, 30)}…' : filename;
   }
 
   String _langName(String code) {
     const langs = {
-      'en': 'English', 'es': 'Spanish', 'fr': 'French', 'de': 'German',
-      'it': 'Italian', 'pt': 'Portuguese', 'ru': 'Russian', 'zh': 'Chinese',
-      'ja': 'Japanese', 'ko': 'Korean', 'ar': 'Arabic', 'hi': 'Hindi',
-      'tr': 'Turkish', 'nl': 'Dutch', 'pl': 'Polish', 'sv': 'Swedish',
-      'id': 'Indonesian', 'th': 'Thai', 'vi': 'Vietnamese', 'fa': 'Persian',
+      'en': 'English',
+      'es': 'Spanish',
+      'fr': 'French',
+      'de': 'German',
+      'it': 'Italian',
+      'pt': 'Portuguese',
+      'ru': 'Russian',
+      'zh': 'Chinese',
+      'ja': 'Japanese',
+      'ko': 'Korean',
+      'ar': 'Arabic',
+      'hi': 'Hindi',
+      'tr': 'Turkish',
+      'nl': 'Dutch',
+      'pl': 'Polish',
+      'sv': 'Swedish',
+      'id': 'Indonesian',
+      'th': 'Thai',
+      'vi': 'Vietnamese',
+      'fa': 'Persian',
     };
     return langs[code.toLowerCase()] ?? code.toUpperCase();
   }
@@ -533,14 +654,16 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     } catch (_) {}
     // Drop it if another track was picked while this one downloaded.
     if (!mounted || _activeSubtitleUrl != url) return;
-    if (vtt == null || !_setCaptionVtt(vtt)) _subtitleFailed(prevKey, prevLabel);
+    if (vtt == null || !_setCaptionVtt(vtt)) {
+      _subtitleFailed(prevKey, prevLabel);
+    }
   }
 
-  /// Select a fetched subtitle track (YIFY or OpenSubtitles): resolve it to
-  /// WebVTT via the service and apply it. An automatic pick only takes over
-  /// once its file has downloaded, so the captured iframe subtitle keeps
-  /// showing meanwhile — and stays if the download fails.
-  Future<void> _setTrack(SubtitleTrack t, {bool userInitiated = true}) async {
+  /// Select a fetched subtitle track: resolve it to WebVTT via the service
+  /// and apply it. An automatic pick only takes over once its file has
+  /// downloaded, so the captured iframe subtitle keeps showing meanwhile —
+  /// and stays if the download fails. True if the track is now showing.
+  Future<bool> _setTrack(SubtitleTrack t, {bool userInitiated = true}) async {
     final prevKey = _activeSubtitleUrl;
     final prevLabel = _activeSubLabel;
     if (userInitiated) {
@@ -554,27 +677,29 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     try {
       vtt = await SubtitleService.instance.vttForTrack(t);
     } catch (_) {}
-    if (!mounted) return;
+    if (!mounted) return false;
     if (userInitiated) {
       // Drop it if another track was picked while this one downloaded.
-      if (_activeSubtitleUrl != t.key) return;
+      if (_activeSubtitleUrl != t.key) return false;
       if (vtt == null || !_setCaptionVtt(vtt)) {
         _subtitleFailed(prevKey, prevLabel);
+        return false;
       }
-      return;
+      return true;
     }
     // An automatic pick yields to anything the user chose meanwhile.
-    if (_userPickedSub || vtt == null || !_setCaptionVtt(vtt)) return;
+    if (_userPickedSub || vtt == null || !_setCaptionVtt(vtt)) return false;
     setState(() {
       _activeSubtitleUrl = t.key;
       _activeSubLabel = t.label;
     });
     _refreshSheet();
+    return true;
   }
 
-  /// Fetch English subtitle tracks for this title — YIFY for movies,
-  /// OpenSubtitles for movies and TV episodes (by IMDb id from the detail
-  /// response). The best one is auto-selected as the default once playback
+  /// Fetch English subtitle tracks for this title (see
+  /// [SubtitleService.englishTracks] for where from). The best one is
+  /// auto-selected as the default once playback
   /// starts ([_maybeAutoPickSub]), unless the user already picked a track.
   Future<void> _loadSubtitleTracks() async {
     try {
@@ -592,8 +717,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         seasonNumber: widget.seasonNumber,
         episodeNumber: widget.episodeNumber,
       );
-      debugPrint('[SUBS] player: ${tracks.length} english tracks '
-          '(imdb=$imdb tmdb=$id s=${widget.seasonNumber} e=${widget.episodeNumber})');
+      debugPrint(
+        '[SUBS] player: ${tracks.length} english tracks '
+        '(imdb=$imdb tmdb=$id s=${widget.seasonNumber} e=${widget.episodeNumber})',
+      );
       if (!mounted || tracks.isEmpty) return;
       setState(() => _subTracks = tracks);
       _maybeAutoPickSub();
@@ -639,9 +766,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         BotToast.showText(text: 'That file has no subtitle cues.');
         return;
       }
-      final vtt = text.trimLeft().startsWith('WEBVTT')
-          ? text
-          : SubtitleService.instance.srtToVtt(text);
+      final vtt =
+          text.trimLeft().startsWith('WEBVTT')
+              ? text
+              : SubtitleService.instance.srtToVtt(text);
       // Parse up front: a malformed file throws here (→ the toast below)
       // instead of being stored and failing every time it's applied.
       if (WebVTTCaptionFile(vtt).captions.isEmpty) {
@@ -671,243 +799,179 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   }
 
   // Usable before the video has loaded and after it fails: every option
-  // here (source, subtitles, video size, reload) works without a controller.
+  // here (source, subtitles, video size, speed, reload) works without a
+  // controller.
+  //
+  // A glass sheet with drill-down views: 'main' | 'speed' | 'subtitles' |
+  // 'subStyle' | 'size' | 'source'. Capped in width so in landscape the
+  // video stays visible either side (subtitle style changes preview live).
   void _showSettings({String initialView = 'main'}) {
     _hideTimer?.cancel();
     final currentServer =
         widget.sourceUrl == null ? null : streamServerForUrl(widget.sourceUrl!);
-    // 'main' | 'source' | 'subtitles' | 'size' — drives the in-place
-    // drill-down.
     String view = initialView;
+    // +1 drilling in, −1 going back: which way the views slide.
+    var direction = 1;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1F1E26),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.3),
+      constraints: const BoxConstraints(maxWidth: 560),
       builder: (ctx) {
-        final maxH = MediaQuery.of(ctx).size.height * 0.7;
         return StatefulBuilder(
           builder: (ctx, setSheet) {
             _sheetSetState = (fn) {
               if (ctx.mounted) setSheet(fn);
             };
-            final subtitleValue = _activeSubLabel;
-
-            Widget header(String title, IconData icon,
-                    {bool showBack = false}) =>
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 20, 14),
-                  child: Row(
-                    children: [
-                      if (showBack)
-                        IconButton(
-                          icon: const Icon(Icons.arrow_back_rounded,
-                              color: Colors.white, size: 22),
-                          onPressed: () => setSheet(() => view = 'main'),
-                        )
-                      else
-                        const SizedBox(width: 8),
-                      Icon(
-                        icon,
-                        color: const Color(0xFFEF0003),
-                        size: 22,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-
-            final Widget headerWidget;
-            final List<Widget> children;
-            if (view == 'source') {
-              headerWidget = header('Source', Icons.dns_rounded, showBack: true);
-              children = [
-                for (final s in streamServers)
-                  _settingsRow(
-                    label: s.name,
-                    icon: Icons.play_circle_outline_rounded,
-                    selected: s == currentServer,
-                    onTap: () => _switchServer(s),
-                  ),
-                const SizedBox(height: 8),
-              ];
-            } else if (view == 'size') {
-              headerWidget =
-                  header('Video size', Icons.aspect_ratio_rounded, showBack: true);
-              children = [
-                for (final f in _VideoFit.values)
-                  if (!_modeUnavailable(f))
-                    _settingsRow(
-                      label: f.label,
-                      description: f.description,
-                      icon: f.icon,
-                      selected: f == _effectiveFit,
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        _setVideoFit(f);
-                      },
-                    ),
-                const SizedBox(height: 8),
-              ];
-            } else if (view == 'subtitles') {
-              headerWidget =
-                  header('Subtitles', Icons.subtitles_rounded, showBack: true);
-              children = [
-                // Timing adjustment for the active subtitle. Closes the
-                // sheet so the captions are visible while syncing.
-                if (_activeSubtitleUrl != null) ...[
-                  _settingsNavRow(
-                    icon: Icons.av_timer_rounded,
-                    label: 'Sync',
-                    value: _fmtSubDelay(_subDelay),
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      setState(() => _subSyncOpen = true);
-                    },
-                  ),
-                  const Divider(color: Colors.white12, height: 8),
-                ],
-                _settingsRow(
-                  label: 'Off',
-                  icon: Icons.subtitles_off_rounded,
-                  selected: _activeSubtitleUrl == null,
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _setSubtitle(null);
-                  },
-                ),
-                // Fetched subtitles (English-first, by IMDb id): YIFY for
-                // movies, OpenSubtitles for movies + TV. Default when present.
-                for (final t in _subTracks)
-                  _settingsRow(
-                    label: t.label,
-                    icon: Icons.subtitles_rounded,
-                    selected: _activeSubtitleUrl == t.key,
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _setTrack(t);
-                    },
-                  ),
-                // Tracks captured from the embed iframe, if any.
-                for (final url in widget.subtitleUrls)
-                  _settingsRow(
-                    label: _subtitleLabel(url),
-                    icon: Icons.subtitles_rounded,
-                    selected: _activeSubtitleUrl == url,
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _setSubtitle(url);
-                    },
-                  ),
-                // A subtitle file the user loaded from device storage.
-                if (_localSubVtt != null)
-                  _settingsRow(
-                    label: _localSubName ?? 'Local file',
-                    icon: Icons.description_rounded,
-                    selected: _activeSubtitleUrl == 'local',
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _applyLocalSubtitle();
-                    },
-                  ),
-                if (_subTracks.isEmpty &&
-                    widget.subtitleUrls.isEmpty &&
-                    _localSubVtt == null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                    child: Text(
-                      _subTracksLoading
-                          ? 'Searching for subtitles…'
-                          : 'No subtitles found for this title.',
-                      style: const TextStyle(
-                          color: Colors.white38, fontSize: 12.5),
-                    ),
-                  ),
-                const Divider(color: Colors.white12, height: 8),
-                // Load a subtitle file (.srt/.vtt) from device storage.
-                _settingsRow(
-                  label: 'Add subtitle file…',
-                  icon: Icons.upload_file_rounded,
-                  selected: false,
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _pickLocalSubtitle();
-                  },
-                ),
-                const SizedBox(height: 8),
-              ];
-            } else {
-              // Main menu — options that drill into their lists, plus Reload.
-              headerWidget = header('Settings', Icons.settings_rounded);
-              children = [
-                _settingsNavRow(
-                  icon: Icons.dns_rounded,
-                  label: 'Source',
-                  value: currentServer?.name ?? 'Default',
-                  onTap: () => setSheet(() => view = 'source'),
-                ),
-                _settingsNavRow(
-                  icon: Icons.subtitles_rounded,
-                  label: 'Subtitles',
-                  value: subtitleValue,
-                  onTap: () => setSheet(() => view = 'subtitles'),
-                ),
-                _settingsNavRow(
-                  icon: Icons.aspect_ratio_rounded,
-                  label: 'Video size',
-                  value: _effectiveFit.label,
-                  onTap: () => setSheet(() => view = 'size'),
-                ),
-                // A missing download won't come back by reloading.
-                if (_error is! FileSystemException)
-                  _settingsRow(
-                    label: 'Reload video',
-                    icon: Icons.refresh_rounded,
-                    selected: false,
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _reload();
-                    },
-                  ),
-                const SizedBox(height: 8),
-              ];
+            void go(String to, {bool back = false}) => setSheet(() {
+              direction = back ? -1 : 1;
+              view = to;
+            });
+            void closeThen(VoidCallback fn) {
+              Navigator.of(ctx).pop();
+              fn();
             }
 
-            return SafeArea(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxH),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Pinned header — stays put while only the list scrolls.
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: headerWidget,
+            final (String title, Widget body) = switch (view) {
+              'speed' => ('Playback speed', _speedView()),
+              'subtitles' => (
+                'Subtitles',
+                _subtitlesView(go: go, closeThen: closeThen),
+              ),
+              'subStyle' => ('Subtitle style', _subStyleView()),
+              'size' => ('Video size', _sizeView(closeThen: closeThen)),
+              'source' => ('Source', _sourceView(currentServer)),
+              _ => (
+                'Settings',
+                _mainView(
+                  go: go,
+                  closeThen: closeThen,
+                  serverName: currentServer?.name ?? 'Default',
+                ),
+              ),
+            };
+            final isMain = view == 'main';
+            final maxH = MediaQuery.sizeOf(ctx).height * 0.9;
+
+            return Container(
+              constraints: BoxConstraints(maxHeight: maxH),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141418),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(28),
+                ),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SheetHandle(),
+                  // Pinned header — stays put while only the list scrolls.
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 6, 12, 4),
+                    child: Row(
+                      children: [
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          transitionBuilder:
+                              (child, a) => FadeTransition(
+                                opacity: a,
+                                child: SizeTransition(
+                                  sizeFactor: a,
+                                  axis: Axis.horizontal,
+                                  child: child,
+                                ),
+                              ),
+                          child:
+                              isMain
+                                  ? const SizedBox(width: 10, key: ValueKey(0))
+                                  : IconButton(
+                                    key: const ValueKey(1),
+                                    icon: const Icon(
+                                      Icons.arrow_back_rounded,
+                                      color: Colors.white,
+                                      size: 22,
+                                    ),
+                                    tooltip: 'Back',
+                                    onPressed:
+                                        () => go(
+                                          view == 'subStyle'
+                                              ? 'subtitles'
+                                              : 'main',
+                                          back: true,
+                                        ),
+                                  ),
+                        ),
+                        Expanded(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            layoutBuilder:
+                                (cur, prev) => Stack(
+                                  alignment: Alignment.centerLeft,
+                                  children: [...prev, if (cur != null) cur],
+                                ),
+                            child: Text(
+                              title,
+                              key: ValueKey(title),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                          ),
+                        ),
+                        PlayerRoundButton(
+                          icon: Icons.close_rounded,
+                          size: 34,
+                          iconSize: 18,
+                          tooltip: 'Close',
+                          onTap: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
                     ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: children,
+                  ),
+                  Flexible(
+                    child: AnimatedSize(
+                      duration: const Duration(milliseconds: 240),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 240),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        layoutBuilder:
+                            (cur, prev) => Stack(
+                              alignment: Alignment.topCenter,
+                              children: [...prev, if (cur != null) cur],
+                            ),
+                        transitionBuilder: (child, a) {
+                          final incoming = child.key == ValueKey(view);
+                          final dx = 0.08 * direction * (incoming ? 1 : -1);
+                          return FadeTransition(
+                            opacity: a,
+                            child: SlideTransition(
+                              position: Tween(
+                                begin: Offset(dx, 0),
+                                end: Offset.zero,
+                              ).animate(a),
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: SingleChildScrollView(
+                          key: ValueKey(view),
+                          padding: const EdgeInsets.only(top: 4, bottom: 18),
+                          child: body,
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             );
           },
@@ -919,102 +983,396 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     });
   }
 
-  // A top-level settings entry: icon + label on the left, current value +
-  // chevron on the right. Tapping drills into that option's list.
-  Widget _settingsNavRow({
-    required IconData icon,
-    required String label,
-    required String value,
-    required VoidCallback onTap,
+  Widget _mainView({
+    required void Function(String, {bool back}) go,
+    required void Function(VoidCallback) closeThen,
+    required String serverName,
   }) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, color: Colors.white70, size: 20),
-            const SizedBox(width: 14),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14.5,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const Spacer(),
-            Flexible(
-              child: Text(
-                value,
-                textAlign: TextAlign.right,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFFEF0003),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+    final subsOn = _activeSubtitleUrl != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 5),
+          child: Row(
+            children: [
+              Expanded(
+                child: PlayerSheetTile(
+                  icon: Icons.speed_rounded,
+                  label: 'Speed',
+                  value: _speed == 1 ? 'Normal' : _speedLabel(_speed),
+                  active: _speed != 1,
+                  onTap: () => go('speed'),
                 ),
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: PlayerSheetTile(
+                  icon:
+                      subsOn
+                          ? Icons.closed_caption_rounded
+                          : Icons.closed_caption_off_rounded,
+                  label: 'Subtitles',
+                  value: _activeSubLabel,
+                  active: subsOn,
+                  onTap: () => go('subtitles'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: PlayerSheetTile(
+                  icon: _effectiveFit.icon,
+                  label: 'Video size',
+                  value: _effectiveFit.short,
+                  onTap: () => go('size'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        PlayerSheetGroup(
+          children: [
+            PlayerSheetRow(
+              icon: Icons.dns_rounded,
+              label: 'Source',
+              value: serverName,
+              nav: true,
+              onTap: () => go('source'),
             ),
-            const SizedBox(width: 6),
-            const Icon(Icons.chevron_right_rounded,
-                color: Colors.white38, size: 20),
+            PlayerSheetRow(
+              icon: Icons.text_fields_rounded,
+              label: 'Subtitle style',
+              value: '${_subSize.short} · ${_subBg.label}',
+              nav: true,
+              onTap: () => go('subStyle'),
+            ),
+            // A missing download won't come back by reloading.
+            if (_error is! FileSystemException)
+              PlayerSheetRow(
+                icon: Icons.refresh_rounded,
+                label: 'Reload video',
+                description: 'Restarts the stream from where you are.',
+                onTap: () => closeThen(_reload),
+              ),
           ],
+        ),
+      ],
+    );
+  }
+
+  Widget _speedView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 4),
+        Center(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: _speed),
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            builder:
+                (_, s, __) => Text(
+                  '${s.toStringAsFixed(2)}×',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 40,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -1,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+          ),
+        ),
+        Center(
+          child: Text(
+            _speed == 1
+                ? 'Normal speed'
+                : _speed < 1
+                ? 'Slower than normal'
+                : 'Faster than normal',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.5),
+              fontSize: 12.5,
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              // Four per row; one row of eight when there's room.
+              final perRow = box.maxWidth >= 480 ? 8 : 4;
+              final w = (box.maxWidth - 8 * (perRow - 1)) / perRow;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final s in _speeds)
+                    SizedBox(width: w, child: _speedChip(s)),
+                ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Row(
+            children: [
+              Icon(
+                Icons.touch_app_rounded,
+                size: 16,
+                color: Colors.white.withValues(alpha: 0.45),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Tip: press and hold the video to play at 2× until you let go.',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.45),
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _speedChip(double s) {
+    final on = s == _speed;
+    return SqueezeButton(
+      onTap: () => _setSpeed(s),
+      scaleValue: 0.92,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: on ? AppColors.accentGradient : null,
+          color: on ? null : Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(12),
+          border:
+              on
+                  ? null
+                  : Border.all(color: Colors.white.withValues(alpha: 0.07)),
+          boxShadow: on ? redHalo(strength: 0.45) : null,
+        ),
+        child: Text(
+          s == 1 ? 'Normal' : _speedLabel(s),
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 14,
+            fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+          ),
         ),
       ),
     );
   }
 
-  Widget _settingsRow({
-    required String label,
-    required IconData icon,
-    required bool selected,
-    required VoidCallback onTap,
-    String? description,
+  Widget _subtitlesView({
+    required void Function(String, {bool back}) go,
+    required void Function(VoidCallback) closeThen,
   }) {
-    final title = Text(
-      label,
-      style: TextStyle(
-        color: selected ? const Color(0xFFEF0003) : Colors.white,
-        fontSize: 14.5,
-        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-      ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Row(
+    final active = _activeSubtitleUrl;
+    // Captured from the embed. The initial one is normally also in the
+    // list; included either way so the active track always has a row.
+    final captured = {
+      if (widget.subtitleUrl != null) widget.subtitleUrl!,
+      ...widget.subtitleUrls,
+    };
+    final none = _subTracks.isEmpty && captured.isEmpty && _localSubVtt == null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayerSheetGroup(
           children: [
-            Icon(icon,
-                color: selected ? const Color(0xFFEF0003) : Colors.white70,
-                size: 20),
-            const SizedBox(width: 14),
-            Expanded(
-              child: description == null
-                  ? title
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        title,
-                        const SizedBox(height: 2),
-                        Text(
-                          description,
-                          style: const TextStyle(
-                              color: Colors.white54, fontSize: 12),
-                        ),
-                      ],
-                    ),
+            // Timing adjustment for the active subtitle. Closes the sheet so
+            // the captions are visible while syncing.
+            if (active != null)
+              PlayerSheetRow(
+                icon: Icons.av_timer_rounded,
+                label: 'Sync',
+                value: _fmtSubDelay(_subDelay),
+                nav: true,
+                onTap:
+                    () => closeThen(() => setState(() => _subSyncOpen = true)),
+              ),
+            PlayerSheetRow(
+              icon: Icons.text_fields_rounded,
+              label: 'Style',
+              value: '${_subSize.short} · ${_subBg.label}',
+              nav: true,
+              onTap: () => go('subStyle'),
             ),
-            if (selected)
-              const Icon(Icons.check_rounded,
-                  color: Color(0xFFEF0003), size: 18),
           ],
         ),
-      ),
+        const PlayerSheetLabel('Tracks'),
+        PlayerSheetGroup(
+          children: [
+            PlayerSheetRow(
+              icon: Icons.subtitles_off_rounded,
+              label: 'Off',
+              selected: active == null,
+              onTap: () => closeThen(() => _setSubtitle(null)),
+            ),
+            // Fetched English subtitles (Wyzie / OpenSubtitles through the
+            // backend, else YIFY / OpenSubtitles directly). Default when
+            // present.
+            for (final t in _subTracks)
+              PlayerSheetRow(
+                icon: Icons.subtitles_rounded,
+                label: t.label,
+                description: t.release,
+                selected: active == t.key,
+                onTap: () => closeThen(() => _setTrack(t)),
+              ),
+            // Tracks captured from the embed iframe, if any.
+            for (final url in captured)
+              PlayerSheetRow(
+                icon: Icons.subtitles_rounded,
+                label: _subtitleLabel(url),
+                description: 'From the video source',
+                selected: active == url,
+                onTap: () => closeThen(() => _setSubtitle(url)),
+              ),
+            // A subtitle file the user loaded from device storage.
+            if (_localSubVtt != null)
+              PlayerSheetRow(
+                icon: Icons.description_rounded,
+                label: _localSubName ?? 'Local file',
+                description: 'From this device',
+                selected: active == 'local',
+                onTap: () => closeThen(_applyLocalSubtitle),
+              ),
+            if (none)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Row(
+                  children: [
+                    if (_subTracksLoading) ...[
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white54,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Text(
+                      _subTracksLoading
+                          ? 'Searching for subtitles…'
+                          : 'No subtitles found for this title.',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.45),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        PlayerSheetGroup(
+          children: [
+            // Load a subtitle file (.srt/.vtt) from device storage.
+            PlayerSheetRow(
+              icon: Icons.upload_file_rounded,
+              label: 'Add subtitle file',
+              description: '.srt or .vtt from your device',
+              onTap: () => closeThen(_pickLocalSubtitle),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _subStyleView() {
+    Widget preview(double height) => SubtitleStylePreview(
+      size: _subSize,
+      background: _subBg,
+      backdropPath: widget.backdropPath,
+      height: height,
+    );
+    final options = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const PlayerSheetLabel('Size'),
+        PlayerSegmented<SubtitleSize>(
+          values: SubtitleSize.values,
+          selected: _subSize,
+          label: (s) => s.short,
+          onChanged: (s) => _setSubStyle(size: s),
+        ),
+        const PlayerSheetLabel('Background'),
+        PlayerSegmented<SubtitleBackground>(
+          values: SubtitleBackground.values,
+          selected: _subBg,
+          label: (b) => b.label,
+          onChanged: (b) => _setSubStyle(bg: b),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        // Side by side when the sheet is wide (landscape), so everything
+        // fits without scrolling on a phone's short landscape screen.
+        if (box.maxWidth >= 480) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 5,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: preview(160),
+                ),
+              ),
+              Expanded(flex: 6, child: options),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [preview(128), options],
+        );
+      },
+    );
+  }
+
+  Widget _sizeView({required void Function(VoidCallback) closeThen}) {
+    return PlayerSheetGroup(
+      children: [
+        for (final f in _VideoFit.values)
+          if (!_modeUnavailable(f))
+            PlayerSheetRow(
+              icon: f.icon,
+              label: f.label,
+              description: f.description,
+              selected: f == _effectiveFit,
+              onTap: () => closeThen(() => _setVideoFit(f)),
+            ),
+      ],
+    );
+  }
+
+  Widget _sourceView(StreamServer? currentServer) {
+    return PlayerSheetGroup(
+      children: [
+        for (final s in streamServers)
+          PlayerSheetRow(
+            icon: Icons.play_circle_outline_rounded,
+            label: s.name,
+            selected: s == currentServer,
+            onTap: () => _switchServer(s),
+          ),
+      ],
     );
   }
 
@@ -1034,20 +1392,22 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     Navigator.of(context).pop(); // close the sheet
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => MyWidget(
-          url: newUrl,
-          tmdbId: tmdbId,
-          mediaType: mediaType,
-          seasonNumber: widget.seasonNumber,
-          episodeNumber: widget.episodeNumber,
-          initialProgressSeconds: _currentPositionSeconds(),
-          title: widget.title,
-          posterPath: widget.posterPath,
-          backdropPath: widget.backdropPath,
-        ),
+        builder:
+            (_) => MyWidget(
+              url: newUrl,
+              tmdbId: tmdbId,
+              mediaType: mediaType,
+              seasonNumber: widget.seasonNumber,
+              episodeNumber: widget.episodeNumber,
+              initialProgressSeconds: _currentPositionSeconds(),
+              title: widget.title,
+              posterPath: widget.posterPath,
+              backdropPath: widget.backdropPath,
+            ),
       ),
     );
   }
+
   // Native playback failed → open the original embed in a visible webview
   // (the iframe), which the content plays fine in. pushReplacement so backing
   // out returns to the detail page, not the broken native player.
@@ -1056,18 +1416,19 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     if (src == null) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => MyWidget(
-          url: src,
-          tmdbId: widget.tmdbId,
-          mediaType: widget.mediaType,
-          seasonNumber: widget.seasonNumber,
-          episodeNumber: widget.episodeNumber,
-          initialProgressSeconds: _currentPositionSeconds(),
-          title: widget.title,
-          posterPath: widget.posterPath,
-          backdropPath: widget.backdropPath,
-          iframePlayback: true,
-        ),
+        builder:
+            (_) => MyWidget(
+              url: src,
+              tmdbId: widget.tmdbId,
+              mediaType: widget.mediaType,
+              seasonNumber: widget.seasonNumber,
+              episodeNumber: widget.episodeNumber,
+              initialProgressSeconds: _currentPositionSeconds(),
+              title: widget.title,
+              posterPath: widget.posterPath,
+              backdropPath: widget.backdropPath,
+              iframePlayback: true,
+            ),
       ),
     );
   }
@@ -1103,7 +1464,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         _retriedWithoutHeaders = true;
         _loadSawBackground = !_inForeground;
         try {
-          await _startController(await _createController(withHeaders: false), gen);
+          await _startController(
+            await _createController(withHeaders: false),
+            gen,
+          );
           return;
         } catch (e2) {
           if (!mounted || gen != _loadGen) return;
@@ -1131,8 +1495,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     }
   }
 
-  Future<VideoPlayerController> _createController(
-      {required bool withHeaders}) async {
+  Future<VideoPlayerController> _createController({
+    required bool withHeaders,
+  }) async {
     // iOS draws through AVPlayerLayer (a platform view) instead of a Flutter
     // texture. It keeps the frame's real shape by itself, even when the
     // plugin reports no size for an HLS stream (see [_videoSize]); a texture
@@ -1152,16 +1517,21 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       if (!local.endsWith('.m3u8')) {
         return VideoPlayerController.file(File(local), viewType: viewType);
       }
-      final uri = Platform.isIOS
-          ? await LocalHlsServer.instance.urlFor(local)
-          : Uri.file(local);
-      return VideoPlayerController.networkUrl(uri,
-          formatHint: VideoFormat.hls, viewType: viewType);
+      final uri =
+          Platform.isIOS
+              ? await LocalHlsServer.instance.urlFor(local)
+              : Uri.file(local);
+      return VideoPlayerController.networkUrl(
+        uri,
+        formatHint: VideoFormat.hls,
+        viewType: viewType,
+      );
     }
     final lower = widget.videoUrl.toLowerCase();
-    final formatHint = lower.contains('.m3u8')
-        ? VideoFormat.hls
-        : lower.contains('.mpd')
+    final formatHint =
+        lower.contains('.m3u8')
+            ? VideoFormat.hls
+            : lower.contains('.mpd')
             ? VideoFormat.dash
             : null;
     return VideoPlayerController.networkUrl(
@@ -1199,7 +1569,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   /// fails or doesn't start within [_initTimeout]. If the page closed or a
   /// newer load started meanwhile ([gen] is stale), it's quietly discarded.
   Future<void> _startController(
-      VideoPlayerController controller, int gen) async {
+    VideoPlayerController controller,
+    int gen,
+  ) async {
     bool stale() => !mounted || gen != _loadGen;
     _pendingController = controller;
     try {
@@ -1213,15 +1585,15 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         // Don't start playing in the background (on Android that's audible
         // and takes audio focus) — the lifecycle handler starts it on return.
         if (!stale() && _inForeground) await controller.play();
-      }()
-          .timeout(_initTimeout);
+      }().timeout(_initTimeout);
       // An error during the seek or play() doesn't throw — it leaves the
       // controller uninitialised and silent. Treat that as a failed load.
       if (!stale() &&
           (controller.value.hasError || !controller.value.isInitialized)) {
         throw PlatformException(
           code: 'VideoError',
-          message: controller.value.errorDescription ?? 'Playback did not start',
+          message:
+              controller.value.errorDescription ?? 'Playback did not start',
         );
       }
     } catch (_) {
@@ -1265,11 +1637,14 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         controller.setClosedCaptionFile(Future.value(captions));
       }
       controller.setCaptionOffset(-_subDelay);
+      if (_speed != 1.0) controller.setPlaybackSpeed(_speed);
       _maybeAutoPickSub();
       _refreshSheet();
       _saveTimer?.cancel();
-      _saveTimer =
-          Timer.periodic(const Duration(seconds: 10), (_) => _saveProgress());
+      _saveTimer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _saveProgress(),
+      );
       _scheduleHideControls();
       // Catch a stall that began before the listener was attached (e.g. at
       // the resume point) — otherwise nothing re-checks until a value change.
@@ -1364,8 +1739,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       _wantPlay = false;
       _stallTimer?.cancel();
       _stallTimer = null;
-      setState(() =>
-          _error = c.value.errorDescription ?? 'Playback error');
+      setState(() => _error = c.value.errorDescription ?? 'Playback error');
       return;
     }
     if (c.value.isCompleted) _wantPlay = false;
@@ -1511,10 +1885,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     // SafeArea kept it clear of the Dynamic Island and home indicator, so
     // even "fill" left black bars). Controls and text get their own
     // SafeArea instead.
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: _buildBody(),
-    );
+    return Scaffold(backgroundColor: Colors.black, body: _buildBody());
   }
 
   Widget _buildBody() {
@@ -1547,187 +1918,231 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         _pinchScale = 1.0;
       },
       child: Stack(
-      children: [
-        // The video itself — wrapped so it never rebuilds on controller ticks.
-        Positioned.fill(child: _buildVideo(c)),
-        // Full-width 50/50 hit zones. Single-tap toggles controls, double-tap
-        // (fires on the second tap-down, not tap-up, for snappy YouTube feel).
-        Positioned.fill(
-          child: Row(
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _toggleControls,
-                  onDoubleTapDown: (_) => _seekBy(-_seekStep),
-                  onDoubleTap: () {},
-                  // Left half — slide vertically to control brightness.
-                  onVerticalDragStart: (_) =>
-                      _onVerticalDragStart('brightness'),
-                  onVerticalDragUpdate: (d) =>
-                      _onVerticalDragUpdate(d.primaryDelta ?? 0),
-                  onVerticalDragEnd: (_) => _onVerticalDragEnd(),
-                ),
-              ),
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _toggleControls,
-                  onDoubleTapDown: (_) => _seekBy(_seekStep),
-                  onDoubleTap: () {},
-                  // Right half — slide vertically to control volume.
-                  onVerticalDragStart: (_) => _onVerticalDragStart('volume'),
-                  onVerticalDragUpdate: (d) =>
-                      _onVerticalDragUpdate(d.primaryDelta ?? 0),
-                  onVerticalDragEnd: (_) => _onVerticalDragEnd(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Animated seek indicator — fades in / scales up / fades out.
-        if (_seekIndicator != 0)
-          IgnorePointer(
+        children: [
+          // The video itself — wrapped so it never rebuilds on controller ticks.
+          Positioned.fill(child: _buildVideo(c)),
+          // Full-width 50/50 hit zones: tap toggles the controls, double-tap
+          // seeks, vertical slide sets brightness (left) / volume (right),
+          // press and hold plays at 2×.
+          Positioned.fill(
             child: Row(
               children: [
-                Expanded(
-                  child: _seekIndicator < 0
-                      ? _animatedSeekOverlay(forward: false)
-                      : const SizedBox.shrink(),
-                ),
-                Expanded(
-                  child: _seekIndicator > 0
-                      ? _animatedSeekOverlay(forward: true)
-                      : const SizedBox.shrink(),
-                ),
+                Expanded(child: _gestureZone(left: true)),
+                Expanded(child: _gestureZone(left: false)),
               ],
             ),
           ),
-        // Brightness / volume drag indicator.
-        if (_vDragKind != null)
-          IgnorePointer(child: Center(child: _verticalDragIndicator())),
-        // Captions — only this strip rebuilds as the caption text changes.
-        // Kept inside the safe area (the video itself is edge to edge).
-        Positioned(
-          left: safe.left,
-          right: safe.right,
-          bottom: 80 + safe.bottom,
-          child: IgnorePointer(
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: c,
-              builder: (_, v, __) {
-                if (v.caption.text.isEmpty) return const SizedBox.shrink();
-                return Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 4),
-                    color: Colors.black54,
-                    child: Text(
-                      v.caption.text,
-                      textAlign: TextAlign.center,
-                      style:
-                          const TextStyle(color: Colors.white, fontSize: 18),
-                    ),
+          // Animated seek indicator — fades in / scales up / fades out.
+          if (_seekIndicator != 0)
+            IgnorePointer(
+              child: Row(
+                children: [
+                  Expanded(
+                    child:
+                        _seekIndicator < 0
+                            ? _animatedSeekOverlay(forward: false)
+                            : const SizedBox.shrink(),
                   ),
-                );
-              },
-            ),
-          ),
-        ),
-        // Buffering spinner — centred, shown whenever the player is waiting
-        // for data mid-playback so it's clear the video is loading (not
-        // frozen). Only this widget rebuilds on the buffering flag.
-        Positioned.fill(
-          child: IgnorePointer(
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: c,
-              builder: (_, v, __) {
-                if (!v.isBuffering) return const SizedBox.shrink();
-                return const Center(
-                  child: SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: CircularProgressIndicator(
-                      color: Color(0xFFEF0003),
-                      strokeWidth: 3,
-                    ),
+                  Expanded(
+                    child:
+                        _seekIndicator > 0
+                            ? _animatedSeekOverlay(forward: true)
+                            : const SizedBox.shrink(),
                   ),
-                );
-              },
+                ],
+              ),
             ),
-          ),
-        ),
-        if (_controlsVisible) _buildControls(c),
-        // These sit above the controls so their dimmed backdrop doesn't
-        // grey them out.
-        if (_subSyncOpen) _subSyncBar(),
-        // Flashes the new mode's name after a video size change.
-        if (_fitToast != null)
+          // Brightness / volume drag indicator.
+          if (_vDragKind != null)
+            IgnorePointer(child: Center(child: _verticalDragIndicator())),
+          // Captions — only this strip rebuilds as the caption text changes.
+          // Kept inside the safe area, and lifted above the seek bar while
+          // the controls are showing.
           Positioned.fill(
             child: IgnorePointer(
-              child: Align(
-                alignment: const Alignment(0, -0.6),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.6),
-                    borderRadius: BorderRadius.circular(100),
+              child: AnimatedPadding(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.only(
+                  left: safe.left + 24,
+                  right: safe.right + 24,
+                  bottom: safe.bottom + (_controlsVisible ? 88 : 26),
+                ),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+                    ),
+                    child: ValueListenableBuilder<VideoPlayerValue>(
+                      valueListenable: c,
+                      builder: (context, v, __) {
+                        final text = v.caption.text;
+                        if (text.trim().isEmpty) return const SizedBox.shrink();
+                        return SubtitleText(
+                          text,
+                          fontSize: _captionFontSize(context),
+                          background: _subBg,
+                        );
+                      },
+                    ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(_effectiveFit.icon, color: Colors.white, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        _fitToast!,
-                        style: const TextStyle(
+                ),
+              ),
+            ),
+          ),
+          // Buffering spinner while the controls are hidden — with them
+          // showing, the play button turns into the spinner instead.
+          if (!_controlsVisible)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ValueListenableBuilder<VideoPlayerValue>(
+                  valueListenable: c,
+                  builder: (_, v, __) {
+                    if (!v.isBuffering) return const SizedBox.shrink();
+                    return const Center(
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: CircularProgressIndicator(
                           color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                          strokeWidth: 3,
                         ),
                       ),
-                    ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          _buildControls(c),
+          // "2×" badge while the video is held down.
+          Positioned(
+            top: safe.top + 20,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              child: Center(
+                child: AnimatedOpacity(
+                  opacity: _holdingFast ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: AnimatedScale(
+                    scale: _holdingFast ? 1 : 0.8,
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutBack,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: playerHud(alpha: 0.7),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '2×',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          SizedBox(width: 6),
+                          Icon(
+                            Icons.fast_forward_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        // Stuck buffering — offer a reload instead of an endless spinner.
-        if (_stalled)
-          Positioned.fill(
-            child: SafeArea(
-              child: Align(
-                alignment: const Alignment(0, 0.45),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(100),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Taking longer than usual…',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      const SizedBox(width: 10),
-                      _pillButton(
-                        icon: Icons.refresh_rounded,
-                        label: 'Reload',
-                        onTap: _reload,
-                        primary: true,
-                        dense: true,
-                      ),
-                    ],
+          // These sit above the controls so their dimmed backdrop doesn't
+          // grey them out.
+          if (_subSyncOpen) _subSyncBar(),
+          // Flashes the new mode's name after a video size change.
+          if (_fitToast != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Align(
+                  alignment: const Alignment(0, -0.6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 9,
+                    ),
+                    decoration: playerHud(alpha: 0.7),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(_effectiveFit.icon, color: Colors.white, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                          _fitToast!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+          // Stuck buffering — offer a reload instead of an endless spinner.
+          if (_stalled)
+            Positioned.fill(
+              child: SafeArea(
+                child: Align(
+                  alignment: const Alignment(0, 0.45),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+                    decoration: playerHud(alpha: 0.75),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Taking longer than usual…',
+                          style: TextStyle(color: Colors.white70, fontSize: 13),
+                        ),
+                        const SizedBox(width: 10),
+                        _pillButton(
+                          icon: Icons.refresh_rounded,
+                          label: 'Reload',
+                          onTap: _reload,
+                          primary: true,
+                          dense: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
+    );
+  }
+
+  Widget _gestureZone({required bool left}) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggleControls,
+      // Fires on the second tap-down, not tap-up, for a snappy feel.
+      onDoubleTapDown: (_) => _seekBy(left ? -_seekStep : _seekStep),
+      onDoubleTap: () {},
+      onLongPressStart: (_) => _startHoldFast(),
+      onLongPressEnd: (_) => _endHoldFast(),
+      onLongPressCancel: _endHoldFast,
+      onVerticalDragStart:
+          (_) => _onVerticalDragStart(left ? 'brightness' : 'volume'),
+      onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d.primaryDelta ?? 0),
+      onVerticalDragEnd: (_) => _onVerticalDragEnd(),
     );
   }
 
@@ -1746,9 +2161,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
         final screen = box.biggest;
         final aspect = _videoAspect ?? 16 / 9;
         Size frameFor({required bool cover}) {
-          final w = cover
-              ? math.max(screen.width, screen.height * aspect)
-              : math.min(screen.width, screen.height * aspect);
+          final w =
+              cover
+                  ? math.max(screen.width, screen.height * aspect)
+                  : math.min(screen.width, screen.height * aspect);
           return Size(w, w / aspect);
         }
 
@@ -1809,30 +2225,67 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   // Back + title + [actions]. Shared by the loading, error and playback
   // screens so Back and Settings are always reachable.
   Widget _topBar(List<Widget> actions) {
-    return Row(
-      children: [
-        IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        Expanded(
-          child: Text(
-            widget.title ?? '',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white, fontSize: 16),
+    final s = widget.seasonNumber;
+    final e = widget.episodeNumber;
+    final details = [
+      if (s != null && e != null) 'Season $s · Episode $e',
+      if (widget.localFilePath != null) 'Downloaded',
+    ].join(' · ');
+    const shadow = [Shadow(color: Colors.black54, blurRadius: 10)];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+      child: Row(
+        children: [
+          PlayerRoundButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: 'Back',
+            onTap: () => Navigator.of(context).pop(),
           ),
-        ),
-        ...actions,
-      ],
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.title ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    shadows: shadow,
+                  ),
+                ),
+                if (details.isNotEmpty)
+                  Text(
+                    details,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.7),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      shadows: shadow,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          for (final a in actions)
+            Padding(padding: const EdgeInsets.only(left: 8), child: a),
+        ],
+      ),
     );
   }
 
   Widget _settingsButton() {
-    return IconButton(
-      icon: const Icon(Icons.settings_rounded, color: Colors.white),
+    return PlayerRoundButton(
+      icon: Icons.settings_rounded,
       tooltip: 'Settings',
-      onPressed: _showSettings,
+      onTap: _showSettings,
     );
   }
 
@@ -1842,37 +2295,35 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   // itself takes taps; the rest of the screen still reaches the video.
   Widget _subSyncBar() {
     final d = _subDelay;
-    final hint = d == Duration.zero
-        ? 'Subtitle sync'
-        : d > Duration.zero
+    final hint =
+        d == Duration.zero
+            ? 'Subtitle sync'
+            : d > Duration.zero
             ? 'Subtitles later'
             : 'Subtitles earlier';
     Widget step(IconData icon, int dir) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _nudgeSubDelay(dir),
-          onLongPressStart: (_) => _startSubDelayRepeat(dir),
-          onLongPressEnd: (_) => _stopSubDelayRepeat(),
-          onLongPressCancel: _stopSubDelayRepeat,
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: Colors.white, size: 24),
-          ),
-        );
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _nudgeSubDelay(dir),
+      onLongPressStart: (_) => _startSubDelayRepeat(dir),
+      onLongPressEnd: (_) => _stopSubDelayRepeat(),
+      onLongPressCancel: _stopSubDelayRepeat,
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.12),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, color: Colors.white, size: 24),
+      ),
+    );
     return Positioned.fill(
       child: SafeArea(
         child: Align(
           alignment: const Alignment(0, -0.45),
           child: Container(
             padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.75),
-              borderRadius: BorderRadius.circular(100),
-            ),
+            decoration: playerHud(alpha: 0.78),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1895,7 +2346,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
                       Text(
                         hint,
                         style: const TextStyle(
-                            color: Colors.white54, fontSize: 11),
+                          color: Colors.white54,
+                          fontSize: 11,
+                        ),
                       ),
                     ],
                   ),
@@ -1903,18 +2356,21 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
                 step(Icons.add_rounded, 1),
                 const SizedBox(width: 6),
                 IconButton(
-                  icon: Icon(Icons.restart_alt_rounded,
-                      color: d == Duration.zero
-                          ? Colors.white24
-                          : Colors.white70),
+                  icon: Icon(
+                    Icons.restart_alt_rounded,
+                    color: d == Duration.zero ? Colors.white24 : Colors.white70,
+                  ),
                   tooltip: 'Reset sync',
-                  onPressed: d == Duration.zero
-                      ? null
-                      : () => _setSubDelay(Duration.zero),
+                  onPressed:
+                      d == Duration.zero
+                          ? null
+                          : () => _setSubDelay(Duration.zero),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.check_rounded,
-                      color: Color(0xFFEF0003)),
+                  icon: const Icon(
+                    Icons.check_rounded,
+                    color: Color(0xFFEF0003),
+                  ),
                   tooltip: 'Done',
                   onPressed: () {
                     _stopSubDelayRepeat();
@@ -1944,16 +2400,18 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
           vertical: dense ? 8 : 11,
         ),
         decoration: BoxDecoration(
-          color: primary
-              ? const Color(0xFFEF0003)
-              : Colors.white.withValues(alpha: 0.08),
+          color:
+              primary
+                  ? const Color(0xFFEF0003)
+                  : Colors.white.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(100),
-          border: primary
-              ? null
-              : Border.all(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  width: 1.2,
-                ),
+          border:
+              primary
+                  ? null
+                  : Border.all(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    width: 1.2,
+                  ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2004,10 +2462,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       'unable to connect',
       'socketexception',
     ])) {
-      return (
-        'No internet connection',
-        'Check your connection and try again.',
-      );
+      return ('No internet connection', 'Check your connection and try again.');
     }
     if (has(['403', 'forbidden', '401', 'unauthorized'])) {
       return (
@@ -2022,10 +2477,7 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       );
     }
     if (has(['timed out', '-1001'])) {
-      return (
-        'Connection timed out',
-        'The server took too long to respond.',
-      );
+      return ('Connection timed out', 'The server took too long to respond.');
     }
     if (has([
       'cannot decode',
@@ -2075,8 +2527,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
           Expanded(
             child: Center(
               child: SingleChildScrollView(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 32,
+                  vertical: 12,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2100,7 +2554,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
                       message,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                          color: Colors.white54, fontSize: 12.5),
+                        color: Colors.white54,
+                        fontSize: 12.5,
+                      ),
                     ),
                     const SizedBox(height: 20),
                     Wrap(
@@ -2142,8 +2598,10 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
                       textAlign: TextAlign.center,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style:
-                          const TextStyle(color: Colors.white30, fontSize: 11),
+                      style: const TextStyle(
+                        color: Colors.white30,
+                        fontSize: 11,
+                      ),
                     ),
                   ],
                 ),
@@ -2167,8 +2625,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
             'https://image.tmdb.org/t/p/w780${widget.backdropPath}',
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => Container(color: Colors.black),
-            loadingBuilder: (_, child, prog) =>
-                prog == null ? child : Container(color: Colors.black),
+            loadingBuilder:
+                (_, child, prog) =>
+                    prog == null ? child : Container(color: Colors.black),
           ),
         Container(color: Colors.black.withValues(alpha: 0.55)),
         const Center(
@@ -2195,107 +2654,265 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
     );
   }
 
+  // The controls overlay. It stays built and animates in and out: the scrim
+  // fades, the top bar slides down, the bottom panel slides up and the
+  // centre buttons scale up. While hidden it ignores touches, so taps reach
+  // the gesture zones beneath.
   Widget _buildControls(VideoPlayerController c) {
-    return Stack(
-      children: [
-        // Dim background — purely visual, lets taps fall through to the
-        // gesture zones beneath so double-tap-to-seek still works.
-        const Positioned.fill(
-          child: IgnorePointer(child: ColoredBox(color: Colors.black45)),
-        ),
-        SafeArea(
-        child: Column(
-        children: [
-          _topBar([
-            // Steps through the video size modes; the full list with
-            // descriptions is in Settings → Video size.
-            IconButton(
-              icon: Icon(_effectiveFit.icon, color: Colors.white),
-              tooltip: 'Video size: ${_effectiveFit.label}',
-              onPressed: _cycleVideoFit,
-            ),
-            IconButton(
-              icon: Icon(
-                _landscapeLocked
-                    ? Icons.screen_lock_landscape
-                    : Icons.screen_rotation,
-                color: Colors.white,
-              ),
-              tooltip: _landscapeLocked
-                  ? 'Unlock rotation'
-                  : 'Lock landscape',
-              onPressed: _toggleLandscapeLock,
-            ),
-          ]),
-          const Spacer(),
-          // Play/pause icon — only this widget rebuilds when isPlaying flips.
-          // Hidden while buffering so the central loading spinner shows alone.
-          Center(
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: c,
-              builder: (_, v, __) {
-                if (v.isBuffering) {
-                  return const SizedBox(width: 64, height: 64);
-                }
-                return IconButton(
-                  iconSize: 64,
-                  icon: Icon(
-                    v.isPlaying
-                        ? Icons.pause_circle_filled
-                        : Icons.play_circle_filled,
-                    color: Colors.white,
-                  ),
-                  onPressed: _togglePlay,
-                );
-              },
-            ),
-          ),
-          const Spacer(),
-          // Seek bar + time labels — isolated to one ValueListenableBuilder
-          // so the rest of the player tree doesn't rebuild every frame.
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: c,
-              builder: (_, v, __) {
-                final pos = v.position;
-                final dur = v.duration;
-                return Row(
-                  children: [
-                    Text(_fmt(pos),
-                        style: const TextStyle(color: Colors.white)),
-                    Expanded(
-                      child: Slider(
-                        activeColor: const Color(0xFFEF0003),
-                        inactiveColor: Colors.white24,
-                        min: 0,
-                        max: dur.inMilliseconds
-                            .toDouble()
-                            .clamp(1, double.infinity),
-                        value: pos.inMilliseconds
-                            .clamp(0, dur.inMilliseconds)
-                            .toDouble(),
-                        onChanged: (val) =>
-                            c.seekTo(Duration(milliseconds: val.toInt())),
-                        onChangeEnd: (_) => _scheduleHideControls(),
+    final visible = _controlsVisible;
+    const d = Duration(milliseconds: 260);
+    const curve = Curves.easeOutCubic;
+    return Positioned.fill(
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: AnimatedOpacity(
+          opacity: visible ? 1 : 0,
+          duration: d,
+          curve: curve,
+          child: Stack(
+            children: [
+              // Dark at the top and bottom where the controls sit, light in
+              // the middle. Purely visual — taps fall through to the gesture
+              // zones beneath so double-tap-to-seek still works.
+              const Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xB3000000),
+                          Color(0x2E000000),
+                          Color(0x38000000),
+                          Color(0xD9000000),
+                        ],
+                        stops: [0.0, 0.32, 0.58, 1.0],
                       ),
                     ),
-                    Text(_fmt(dur),
-                        style: const TextStyle(color: Colors.white)),
-                    IconButton(
-                      icon: const Icon(Icons.settings_rounded,
-                          color: Colors.white),
-                      tooltip: 'Settings',
-                      onPressed: _showSettings,
+                  ),
+                ),
+              ),
+              SafeArea(
+                minimum: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+                child: Column(
+                  children: [
+                    AnimatedSlide(
+                      offset: visible ? Offset.zero : const Offset(0, -0.6),
+                      duration: d,
+                      curve: curve,
+                      child: _topBar([_settingsButton()]),
+                    ),
+                    // A little above the middle, leaving room under the
+                    // buttons for captions lifted above the seek bar.
+                    const Spacer(flex: 2),
+                    AnimatedScale(
+                      scale: visible ? 1 : 0.85,
+                      duration: d,
+                      curve: curve,
+                      child: _centerControls(c),
+                    ),
+                    const Spacer(flex: 3),
+                    AnimatedSlide(
+                      offset: visible ? Offset.zero : const Offset(0, 0.45),
+                      duration: d,
+                      curve: curve,
+                      child: _bottomPanel(c),
                     ),
                   ],
-                );
-              },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // −10s · play/pause · +10s.
+  Widget _centerControls(VideoPlayerController c) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PlayerRoundButton(
+          icon: Icons.replay_10_rounded,
+          size: 54,
+          iconSize: 28,
+          tooltip: 'Back 10 seconds',
+          onTap: () {
+            _seekBy(-_seekStep);
+            _scheduleHideControls();
+          },
+        ),
+        const SizedBox(width: 40),
+        // Only this button rebuilds when isPlaying / isBuffering flip.
+        ValueListenableBuilder<VideoPlayerValue>(
+          valueListenable: c,
+          builder: (_, v, __) => _playPauseButton(v),
+        ),
+        const SizedBox(width: 40),
+        PlayerRoundButton(
+          icon: Icons.forward_10_rounded,
+          size: 54,
+          iconSize: 28,
+          tooltip: 'Forward 10 seconds',
+          onTap: () {
+            _seekBy(_seekStep);
+            _scheduleHideControls();
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _playPauseButton(VideoPlayerValue v) {
+    final Widget icon;
+    if (v.isBuffering) {
+      icon = const SizedBox(
+        key: ValueKey('buffering'),
+        width: 34,
+        height: 34,
+        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.6),
+      );
+    } else {
+      icon = Icon(
+        v.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+        key: ValueKey(v.isPlaying),
+        color: Colors.white,
+        size: 46,
+      );
+    }
+    return Semantics(
+      button: true,
+      label: v.isPlaying ? 'Pause' : 'Play',
+      child: SqueezeButton(
+        onTap: _togglePlay,
+        scaleValue: 0.9,
+        child: Container(
+          width: 78,
+          height: 78,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: 0.14),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.24),
+              width: 1.2,
             ),
           ),
-          const SizedBox(height: 12),
-        ],
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder:
+                (child, a) => FadeTransition(
+                  opacity: a,
+                  child: ScaleTransition(
+                    scale: Tween(begin: 0.6, end: 1.0).animate(a),
+                    child: child,
+                  ),
+                ),
+            child: Center(key: icon.key, child: icon),
+          ),
         ),
+      ),
+    );
+  }
+
+  // Seek bar with times, then the quick actions.
+  Widget _bottomPanel(VideoPlayerController c) {
+    const timeStyle = TextStyle(
+      color: Colors.white,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    final subsOn = _activeSubtitleUrl != null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          // Seek bar + time labels — isolated to one ValueListenableBuilder
+          // so the rest of the player tree doesn't rebuild every frame.
+          child: ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: c,
+            builder: (_, v, __) {
+              final pos = v.position;
+              final dur = v.duration;
+              final left = dur > pos ? dur - pos : Duration.zero;
+              return Row(
+                children: [
+                  Text(_fmt(pos), style: timeStyle),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: PlayerSeekBar(
+                      position: pos,
+                      duration: dur,
+                      buffered: v.buffered,
+                      formatTime: _fmt,
+                      onSeek: (d) => c.seekTo(d),
+                      onScrubStart: () => _hideTimer?.cancel(),
+                      onScrubEnd: _scheduleHideControls,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  // Tap to switch between time left and total length.
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      setState(() => _showRemaining = !_showRemaining);
+                      _scheduleHideControls();
+                    },
+                    child: Text(
+                      _showRemaining ? '−${_fmt(left)}' : _fmt(dur),
+                      style: timeStyle,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, box) {
+            final compact = box.maxWidth < 520;
+            return Row(
+              children: [
+                PlayerQuickAction(
+                  icon: Icons.speed_rounded,
+                  label: _speed == 1 ? 'Speed' : 'Speed ${_speedLabel(_speed)}',
+                  active: _speed != 1,
+                  compact: compact,
+                  onTap: () => _showSettings(initialView: 'speed'),
+                ),
+                PlayerQuickAction(
+                  icon:
+                      subsOn
+                          ? Icons.closed_caption_rounded
+                          : Icons.closed_caption_off_rounded,
+                  label: 'Subtitles',
+                  active: subsOn,
+                  compact: compact,
+                  onTap: () => _showSettings(initialView: 'subtitles'),
+                ),
+                // Tap steps through the size modes; hold for the full list.
+                PlayerQuickAction(
+                  icon: _effectiveFit.icon,
+                  label: _effectiveFit.short,
+                  compact: compact,
+                  onTap: _cycleVideoFit,
+                  onLongPress: () => _showSettings(initialView: 'size'),
+                ),
+                PlayerQuickAction(
+                  icon:
+                      _landscapeLocked
+                          ? Icons.screen_lock_landscape_rounded
+                          : Icons.screen_rotation_rounded,
+                  label: _landscapeLocked ? 'Landscape' : 'Auto-rotate',
+                  compact: compact,
+                  onTap: _toggleLandscapeLock,
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -2310,21 +2927,19 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
   Widget _verticalDragIndicator() {
     final isBrightness = _vDragKind == 'brightness';
     final pct = (_vDragValue * 100).round();
-    final IconData icon = isBrightness
-        ? (_vDragValue < 0.5
-            ? Icons.brightness_low_rounded
-            : Icons.brightness_high_rounded)
-        : (_vDragValue <= 0.0
-            ? Icons.volume_off_rounded
-            : _vDragValue < 0.5
+    final IconData icon =
+        isBrightness
+            ? (_vDragValue < 0.5
+                ? Icons.brightness_low_rounded
+                : Icons.brightness_high_rounded)
+            : (_vDragValue <= 0.0
+                ? Icons.volume_off_rounded
+                : _vDragValue < 0.5
                 ? Icons.volume_down_rounded
                 : Icons.volume_up_rounded);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(16),
-      ),
+      decoration: playerHud(radius: 20, alpha: 0.6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2370,10 +2985,9 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
       curve: Curves.easeOutCubic,
       builder: (_, t, child) {
         // Phases: fade-in (0–0.25), hold (0.25–0.7), fade-out (0.7–1.0).
-        final opacity = t < 0.25
-            ? t / 0.25
-            : (t > 0.7 ? (1 - t) / 0.3 : 1.0);
-        final scale = 0.85 + (Curves.easeOutBack.transform(t.clamp(0, 1)) * 0.15);
+        final opacity = t < 0.25 ? t / 0.25 : (t > 0.7 ? (1 - t) / 0.3 : 1.0);
+        final scale =
+            0.85 + (Curves.easeOutBack.transform(t.clamp(0, 1)) * 0.15);
         return Opacity(
           opacity: opacity.clamp(0.0, 1.0),
           child: Transform.scale(
@@ -2398,9 +3012,8 @@ class _NativePlayerPageState extends State<NativePlayerPage> {
           ),
         ),
         child: Align(
-          alignment: forward
-              ? const Alignment(0.5, 0)
-              : const Alignment(-0.5, 0),
+          alignment:
+              forward ? const Alignment(0.5, 0) : const Alignment(-0.5, 0),
           child: Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
