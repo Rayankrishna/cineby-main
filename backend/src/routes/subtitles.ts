@@ -260,6 +260,14 @@ async function wyzieSearch(q: SearchQuery): Promise<Track[]> {
   return tracks;
 }
 
+/// Plain subtitles ahead of SDH ones (with sound descriptions such as
+/// "[DOOR CLOSES]"), keeping each group's order: the most downloaded file is
+/// often SDH, and the apps pick the first track automatically.
+const plainFirst = (tracks: Track[]) => [
+  ...tracks.filter((t) => !t.hearingImpaired),
+  ...tracks.filter((t) => t.hearingImpaired),
+];
+
 /// Subtitle tracks for a title (English unless `lang`), best first.
 router.get('/', async (req, res, next) => {
   try {
@@ -268,7 +276,8 @@ router.get('/', async (req, res, next) => {
       throw new HttpError(400, 'BAD_EPISODE', 'season and episode are required for tv');
     }
     if (q.v < 2 || !env.WYZIE_API_KEY) {
-      const tracks = (await osSearch(q)).slice(0, 20);
+      const found = await osSearch(q);
+      const tracks = (q.v < 2 ? found : plainFirst(found)).slice(0, 20);
       // Older clients get exactly the fields they always did.
       res.json({
         items: tracks.map((t) =>
@@ -291,7 +300,9 @@ router.get('/', async (req, res, next) => {
     if (wz.status === 'rejected' && os.status === 'rejected') throw wz.reason;
     const fromWyzie = wz.status === 'fulfilled' ? wz.value : [];
     const fromOs = os.status === 'fulfilled' ? os.value : [];
-    res.json({ items: [...fromWyzie.slice(0, 12), ...fromOs].slice(0, 20) });
+    res.json({
+      items: [...plainFirst(fromWyzie).slice(0, 12), ...plainFirst(fromOs)].slice(0, 20),
+    });
   } catch (e) {
     next(e);
   }
